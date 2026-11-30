@@ -14,7 +14,7 @@ namespace PlugNRockGuitarHost.Processor
 
         #region Свойства
 
-        protected AsioDevice Device {  get; set; }
+        protected AsioDevice? Device {  get; set; }
 
         #endregion Свойства
 
@@ -49,6 +49,9 @@ namespace PlugNRockGuitarHost.Processor
 
         public void Init(string driverName)
         {
+            if (Device != null)
+                return;
+
             Device = AsioDevice.Open(driverName);
 
             Device.InitDuplex(new AsioDuplexOptions {
@@ -66,12 +69,14 @@ namespace PlugNRockGuitarHost.Processor
 
         public void Start()
         {
-            Device.Start();
+            if (Device?.State != AsioDeviceState.Running)
+                Device?.Start();
         }
 
         public void Stop()
         {
-            Device.Stop();
+            if (Device?.State != AsioDeviceState.Stopped)
+                Device?.Stop();
         }
 
         public void AddEffect(IProcessorEffect effect)
@@ -98,6 +103,8 @@ namespace PlugNRockGuitarHost.Processor
 
         public void Dispose()
         {
+            Stop();
+            Device?.Dispose();
             Clear();
         }
 

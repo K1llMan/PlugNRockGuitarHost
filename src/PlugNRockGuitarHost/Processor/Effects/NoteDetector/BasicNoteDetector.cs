@@ -73,6 +73,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.NoteDetector
         public override void Dispose()
         {
             tokenSource.Cancel(false);
+            NotesChanged = null;
         }
 
         #endregion IDisposable

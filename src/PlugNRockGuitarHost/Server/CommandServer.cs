@@ -19,6 +19,7 @@ namespace PlugNRockGuitarHost.Server
 
         private WebApplication server;
         private List<IBasicCommand> commands;
+        private List<WebSocket> connections = new();
 
         #endregion Поля
 
@@ -89,14 +90,21 @@ namespace PlugNRockGuitarHost.Server
             {
                 await staDispatcher.InvokeAsync(() => ExtractAndExecute(webSocket, receiveResult, buffer));
 
-                receiveResult = await webSocket.ReceiveAsync(
-                    new ArraySegment<byte>(buffer), CancellationToken.None);
+                try
+                {
+                    receiveResult = await webSocket.ReceiveAsync(
+                        new ArraySegment<byte>(buffer), CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    break;
+                }
             }
 
             // Complete the close handshake
             await webSocket.CloseAsync(
-                receiveResult.CloseStatus.Value,
-                receiveResult.CloseStatusDescription,
+                webSocket.CloseStatus ?? WebSocketCloseStatus.Empty,
+                string.Empty,
                 CancellationToken.None);
         }
 
@@ -122,8 +130,10 @@ namespace PlugNRockGuitarHost.Server
                 }
 
                 using WebSocket webSocket = await context.WebSockets.AcceptWebSocketAsync();
-                using GuitarProcessor processor = InitProcessor(webSocket);
+                
+                connections.Add(webSocket);
                 await GetMessageAsync(webSocket);
+                connections.Remove(webSocket);
             });
 
             return app;
@@ -133,15 +143,16 @@ namespace PlugNRockGuitarHost.Server
 
         #region Процессор
 
-        private IProcessorEffect InitNoteDetector(WebSocket webSocket)
+        private IProcessorEffect InitNoteDetector()
         {
             NWavesNoteDetector detector = new();
 
             detector.NotesChanged += async (sender, e) => {
-                await SendMessageAsync(webSocket, new CommandData {
-                    Type = "notes",
-                    Parameters = JsonSerializer.Serialize(e.MidiNotes)
-                });
+                foreach (WebSocket webSocket in connections)
+                    await SendMessageAsync(webSocket, new CommandData {
+                        Type = "notes",
+                        Parameters = JsonSerializer.Serialize(e.MidiNotes)
+                    });
             };
 
             return detector;
@@ -205,7 +216,7 @@ namespace PlugNRockGuitarHost.Server
             return control;
         }
 
-        private GuitarProcessor InitProcessor(WebSocket webSocket)
+        private void InitProcessor()
         {
             GuitarProcessorOptions options = new();
             GuitarProcessor guitarProcessor = new();
@@ -227,12 +238,10 @@ namespace PlugNRockGuitarHost.Server
                 })
             );
 
-            guitarProcessor.AddEffect(InitNoteDetector(webSocket));
+            guitarProcessor.AddEffect(InitNoteDetector());
             guitarProcessor.AddEffect(InitPitchShifter(options));
             guitarProcessor.AddEffect(InitNAM());
             guitarProcessor.AddEffect(InitVolumeControl(options));
-
-            return guitarProcessor;
         }
 
         #endregion Процессор
@@ -249,6 +258,7 @@ namespace PlugNRockGuitarHost.Server
             Options = options;
             commands = new();
 
+            InitProcessor();
             server = InitServer();
         }
 
