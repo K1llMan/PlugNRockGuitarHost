@@ -7,3 +7,4 @@ Basic guitar host. Works with ASIO drivers.
 * Pitch shifting. 
 * Note detection.
 * Volume and balance control.
+* Tuner.
