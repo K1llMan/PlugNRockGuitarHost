@@ -143,6 +143,28 @@ namespace PlugNRockGuitarHost.Server
 
         #region Процессор
 
+        private IProcessorEffect InitTuner()
+        {
+            Tuner tuner = new();
+
+            commands.Add(new EnableTunerCommand(enable => {
+                if (enable != null)
+                    tuner.SetEnabled((bool)enable);
+
+                return null;
+            }));
+
+            tuner.TuneChanged += async (sender, e) => {
+                foreach (WebSocket webSocket in connections)
+                    await SendMessageAsync(webSocket, new CommandData {
+                        Type = "tuner",
+                        Parameters = JsonSerializer.Serialize(e.Frequency)
+                    });
+            };
+
+            return tuner;
+        }
+
         private IProcessorEffect InitNoteDetector()
         {
             NWavesNoteDetector detector = new();
@@ -238,6 +260,7 @@ namespace PlugNRockGuitarHost.Server
                 })
             );
 
+            guitarProcessor.AddEffect(InitTuner());
             guitarProcessor.AddEffect(InitNoteDetector());
             guitarProcessor.AddEffect(InitPitchShifter(options));
             guitarProcessor.AddEffect(InitNAM());
