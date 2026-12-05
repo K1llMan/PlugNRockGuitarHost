@@ -197,7 +197,7 @@ namespace PlugNRockGuitarHost.Server
 
         private IProcessorEffect InitNAM()
         {
-            NAM nam = new();
+            NAM nam = new(Options.ModelsPath);
 
             commands.AddRange(
                 new InitNAMCommand(tones => {
@@ -287,7 +287,7 @@ namespace PlugNRockGuitarHost.Server
 
         public void Run()
         {
-            server.Run(Options.Address);
+            server.Run(Options.Host);
         }
 
         #endregion Основные функции

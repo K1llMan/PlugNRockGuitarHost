@@ -1,4 +1,5 @@
 ﻿using PlugNRockGuitarHost.Server;
+using System.Text.Json;
 
 namespace PlugNRockGuitarHost
 {
@@ -7,9 +8,16 @@ namespace PlugNRockGuitarHost
         [STAThread]
         static void Main(string[] args)
         {
-            CommandServer server = new(new() {
-                Address = "http://localhost:5000"
-            });
+            CommandServerOptions options = JsonSerializer.Deserialize<CommandServerOptions>(
+                File.ReadAllText("./settings.json"), 
+                new JsonSerializerOptions {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    // Опционально: игнорировать регистр при чтении JSON (удобно при десериализации)
+                    PropertyNameCaseInsensitive = true
+                }
+            )!;
+
+            CommandServer server = new(options);
 
             server.Run();
         }

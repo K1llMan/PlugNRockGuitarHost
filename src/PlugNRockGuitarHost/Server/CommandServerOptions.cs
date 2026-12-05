@@ -2,6 +2,7 @@
 {
     public class CommandServerOptions
     {
-        public string Address { get; set; }
+        public string Host { get; set; }
+        public string ModelsPath { get; set; }
     }
 }

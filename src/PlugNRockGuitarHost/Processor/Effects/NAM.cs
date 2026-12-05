@@ -12,6 +12,7 @@ namespace PlugNRockGuitarHost.Processor.Effects
 
         // Целевой уровень громкости (в стандартном плагине NAM обычно -18.0 дБ)
         private const float DefaultTargetLoudnessDb = -12.0f;
+        private string modelsPath;
 
         #region Сглаживание переключения
 
@@ -110,6 +111,11 @@ namespace PlugNRockGuitarHost.Processor.Effects
 
         #region Основные функции
 
+        public NAM(string path)
+        {
+            modelsPath = path;
+        }
+
         public override void Process(ReadOnlySpan<float> input, in Span<float> left, in Span<float> right)
         {
             if (nextEffect != null)
@@ -133,12 +139,12 @@ namespace PlugNRockGuitarHost.Processor.Effects
             currentEffect = null;
 
             effects = options
-                .Where(o => File.Exists(o.Value.ModelPath))
+                .Where(o => File.Exists(Path.Join(modelsPath, o.Value.Model)))
                 .ToDictionary(o => o.Key, o => {
                     Span<float> empty = new float[1024];
 
                     NAMDescriptor desc = o.Value;
-                    NamModel model = NamModel.Load(desc.ModelPath);
+                    NamModel model = NamModel.Load(Path.Join(modelsPath, desc.Model));
                     NamProcessor processor = model.CreateProcessor();
                     processor.Process(empty, empty);
                     
