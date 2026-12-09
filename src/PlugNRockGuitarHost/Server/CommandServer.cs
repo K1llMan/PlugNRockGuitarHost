@@ -115,8 +115,11 @@ namespace PlugNRockGuitarHost.Server
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
             WebApplication app = builder.Build();
 
+            #if DEBUG
             app.UseDefaultFiles();
             app.UseStaticFiles();
+            #endif
+
             app.UseWebSockets(new() {
                 KeepAliveInterval = TimeSpan.FromMinutes(2)
             });

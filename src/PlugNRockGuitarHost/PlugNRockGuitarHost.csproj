@@ -2,15 +2,19 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+	<AssemblyName>PlugNRockGuitarHost-x86_64-pc-windows-msvc</AssemblyName>
+	
+	<PublishSingleFile>true</PublishSingleFile>
+	<SelfContained>false</SelfContained>
+	<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+	<IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+	<StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+
+	<TargetFramework>net10.0-windows</TargetFramework>
 	<PlatformTarget>x64</PlatformTarget>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <Compile Remove="Processor\Effects\NoteDetector\BasicPitchNoteDetector.cs" />
-  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="MessagePack" Version="3.1.12" />
@@ -22,7 +26,25 @@
   </ItemGroup>
 
   <ItemGroup>
+	<Compile Remove="Processor\Effects\NoteDetector\BasicPitchNoteDetector.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Page Include="Processor\Effects\NoteDetector\BasicPitchNoteDetector.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Update="default_settings.json">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+	<DebugType>none</DebugType>
+	<DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <Content Update="wwwroot\**" CopyToPublishDirectory="Never" CopyToOutputDirectory="Never" />
+    <Content Update="default_settings.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
 </Project>
