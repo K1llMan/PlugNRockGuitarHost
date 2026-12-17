@@ -117,8 +117,6 @@
             // Если алгоритм не уверен или тишина, он возвращает 0
             if (frequency > 0)
                 ChangeNotes(frequency);
-
-            Console.WriteLine(frequency);
         }
 
         #endregion Одна нота

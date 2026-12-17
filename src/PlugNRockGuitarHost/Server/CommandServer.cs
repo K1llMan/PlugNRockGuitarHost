@@ -6,6 +6,7 @@ using MessagePack;
 using PlugNRockGuitarHost.Processor;
 using PlugNRockGuitarHost.Processor.Effects;
 using PlugNRockGuitarHost.Processor.Effects.NoteDetector;
+using PlugNRockGuitarHost.Processor.Effects.Switcher;
 using PlugNRockGuitarHost.Server.Commands;
 using PlugNRockGuitarHost.Server.Models;
 
@@ -112,7 +113,16 @@ namespace PlugNRockGuitarHost.Server
 
         private WebApplication InitServer()
         {
-            WebApplicationBuilder builder = WebApplication.CreateBuilder();
+            #if DEBUG
+            string webRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\wwwroot"));
+            #else
+            string webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+            #endif
+
+
+            WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions {
+                WebRootPath = webRoot
+            });
             WebApplication app = builder.Build();
 
             #if DEBUG
@@ -198,24 +208,34 @@ namespace PlugNRockGuitarHost.Server
             return shifter;
         }
 
-        private IProcessorEffect InitNAM()
+        private IProcessorEffect InitToneSwitcher()
         {
-            NAM nam = new(Options.ModelsPath);
+            GuitarToneSwitcher toneSwitcher = new(Options.ModelsPath);
 
             commands.AddRange(
-                new InitNAMCommand(tones => {
+                new InitToneSwitcherCommand(tones => {
                     if (tones != null)
-                        nam.Init(tones);
+                        toneSwitcher.Init(tones);
+
+                    toneSwitcher.SetEnabled(true);
                     return null;
                 }),
-                new SetNAMEffectCommand(effect => {
+                new SetToneSwitcherEffectCommand(effect => {
                     if (effect != null)
-                        nam.SetEffect(effect);
+                        toneSwitcher.SetEffect(effect);
+                    return null;
+                }),
+                new OpenVSTEditorCommand(_ => {
+                    toneSwitcher.OpenEditor();
+                    return null;
+                }),
+                new CloseVSTEditorCommand(_ => {
+                    toneSwitcher.CloseEditor();
                     return null;
                 })
             );
 
-            return nam;
+            return toneSwitcher;
         }
 
         private IProcessorEffect InitVolumeControl(GuitarProcessorOptions options)
@@ -266,7 +286,7 @@ namespace PlugNRockGuitarHost.Server
             guitarProcessor.AddEffect(InitTuner());
             guitarProcessor.AddEffect(InitNoteDetector());
             guitarProcessor.AddEffect(InitPitchShifter(options));
-            guitarProcessor.AddEffect(InitNAM());
+            guitarProcessor.AddEffect(InitToneSwitcher());
             guitarProcessor.AddEffect(InitVolumeControl(options));
         }
 

@@ -2,6 +2,7 @@
   "host": "http://localhost:5000",
   "driver": "Focusrite USB ASIO",
   "modelsPath": "c:/2/nam",
+  "vstPluginsPath": "",
   "songsPaths": [
   ]
 }

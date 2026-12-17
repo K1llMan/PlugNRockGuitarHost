@@ -26,6 +26,11 @@
             gap: 20px; /* Отступ между левой и правой половинами */
             width: 100%;
             box-sizing: border-box;
+            overflow: hidden;
+        }
+
+        .left-panel {
+            overflow: hidden;
         }
 
         /* Настройка равной ширины (50% / 50%) для обеих половин */
@@ -46,6 +51,8 @@
 
         /* Стили для блока логов */
         #log {
+            display: flex;
+            flex-flow: column;
             border: 1px solid #ccc;
             padding: 10px;
             min-height: 150px;
@@ -94,7 +101,7 @@
             <div class="row">
                 <button id="btnConnect" onclick="connect()">Подключиться</button>
                 <button id="btnDisconnect" onclick="disconnect()" disabled>Отключиться</button>
-                <button id="btnSend" onclick="sendMsg()" disabled>Отправить</button>
+                <button id="btnSend" onclick="sendManualMsg()" disabled>Отправить</button>
             </div>
             <div class="row">
                 <textarea rows="15" cols="30" id="msgInput" disabled></textarea>
@@ -115,14 +122,19 @@
             { "type": "startProcessor", "parameters": null },
             { "type": "stopProcessor", "parameters": null },
             { "type": "setPitch", "parameters": -2 },
-            { "type": "initNAM", "parameters": {
-                    "Dist": { "ModelPath": "c:/2/nam/BOG UU II Gain BAL CAB.nam" },
-                    "Clean": { "ModelPath": "c:/2/nam/TL LUSH CLEAN.nam", "OutputGain": 1.5 },
-            }
+            { "type": "initToneSwitcher", "parameters": {
+                    "Dist": { "Type": "NAM", "Model": "BOG UU II Gain BAL CAB.nam" },
+                    "Clean": { "Type": "NAM", "Model": "TL LUSH CLEAN.nam", "OutputGain": 1.5 },
+                    "Default": { "Type": "VST3", "Name": "Archetype Petrucci X" },
+                }
             },
-            { "type": "setNAMEffect", "parameters": "Dist" },
+            { "type": "setToneSwitcherEffect", "parameters": "Default" },
             { "type": "setVolume", "parameters": 0.5 },
             { "type": "setVolumeBalance", "parameters": 0.5 },
+            // VST3: список плагинов, загрузка, редактор (для активации лицензии)
+            { "type": "getVSTPlugins", "parameters": null },
+            { "type": "openVstEditor", "parameters": null },
+            { "type": "closeVstEditor", "parameters": null },
         ];
 
         const commandRow = document.getElementById("commands");
@@ -183,7 +195,8 @@
                 ws.close();
         }
 
-        function sendMsg() {
+        function sendManualMsg() {
+            console.log(msgInput.value);
             if (ws && msgInput.value) {
                 let data = JSON.parse(msgInput.value);
                 data.parameters = JSON.stringify(data.parameters);

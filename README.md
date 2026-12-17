@@ -3,7 +3,7 @@
 Basic guitar host. Works with ASIO drivers.
 
 ## Features
-* NAM effects.
+* NAM/VST effects.
 * Pitch shifting. 
 * Note detection.
 * Volume and balance control.
