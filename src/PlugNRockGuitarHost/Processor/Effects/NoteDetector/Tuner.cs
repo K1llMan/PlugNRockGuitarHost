@@ -19,6 +19,7 @@
         private readonly float low = 60f;        // Минимальная частота (Гц)
         private readonly float high = 1500f;     // Максимальная частота (Гц)
 
+        private DateTime lastTuneChangeTime = DateTime.MinValue;
 
         #endregion Поля
 
@@ -129,6 +130,12 @@
 
         protected void ChangeNotes(float frequency)
         {
+            // Дебаунс: не отправляем событие чаще, чем раз в период дебаунса
+            if ((DateTime.Now - lastTuneChangeTime).TotalMilliseconds < debouncePeriodMs)
+                return;
+
+            lastTuneChangeTime = DateTime.Now;
+
             TuneChanged?.Invoke(this, new TuneChangedEventArgs(frequency));
         }
 

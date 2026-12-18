@@ -9,6 +9,12 @@ namespace PlugNRockGuitarHost.Processor.Effects.NoteDetector
         protected ConcurrentQueue<float> ringBuffer = new();
         protected CancellationTokenSource tokenSource;
 
+        // Период дебаунса (мс): события чаще этого интервала подавляются
+        protected const int debouncePeriodMs = 100;
+
+        private DateTime lastNotesChangeTime = DateTime.MinValue;
+        private List<int> lastReportedNotes = new();
+
         #endregion Поля
 
         #region Свойства
@@ -62,6 +68,17 @@ namespace PlugNRockGuitarHost.Processor.Effects.NoteDetector
 
         protected void ChangeNotes(List<int> notes)
         {
+            // Дебаунс: не отправляем событие, если набор нот не изменился
+            // или с последней отправки не прошёл период дебаунса
+            if (notes.SequenceEqual(lastReportedNotes))
+                return;
+
+            if ((DateTime.Now - lastNotesChangeTime).TotalMilliseconds < debouncePeriodMs)
+                return;
+
+            lastReportedNotes = notes;
+            lastNotesChangeTime = DateTime.Now;
+
             MidiNotes = notes;
             NotesChanged?.Invoke(this, new NotesChangedEventArgs(MidiNotes));
         }
