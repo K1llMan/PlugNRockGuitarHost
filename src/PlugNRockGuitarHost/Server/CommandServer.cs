@@ -212,6 +212,16 @@ namespace PlugNRockGuitarHost.Server
         {
             GuitarToneSwitcher toneSwitcher = new(Options.ModelsPath);
 
+            // Передаём всем клиентам новое состояние VST3-плагина тона:
+            // смена параметра в редакторе или закрытие редактора
+            toneSwitcher.VstStateChanged += async (sender, e) => {
+                foreach (WebSocket webSocket in connections)
+                    await SendMessageAsync(webSocket, new CommandData {
+                        Type = "vstState",
+                        Parameters = JsonSerializer.Serialize(new { name = e.Name, state = e.State })
+                    });
+            };
+
             commands.AddRange(
                 new InitToneSwitcherCommand(tones => {
                     if (tones != null)

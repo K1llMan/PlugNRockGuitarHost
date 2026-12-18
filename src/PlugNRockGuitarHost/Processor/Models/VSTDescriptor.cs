@@ -12,5 +12,12 @@ namespace PlugNRockGuitarHost.Processor.Models
 
         /// <summary>Имя плагина (например, из результата команды getVstPlugins). Путь ищется через Vst3PluginScanner.</summary>
         public string Name { get; set; } = "";
+
+        /// <summary>
+        /// Состояние плагина (байтовый массив формата Vst3Plugin.SaveState).
+        /// Передаётся по JSON в кодировке base64. Если пусто - плагин загружается
+        /// с настройками по умолчанию.
+        /// </summary>
+        public byte[] State { get; set; } = Array.Empty<byte>();
     }
 }

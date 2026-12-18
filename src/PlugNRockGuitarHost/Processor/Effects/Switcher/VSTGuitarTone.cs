@@ -5,6 +5,20 @@ using PlugNRockGuitarHost.Processor.Models;
 namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 {
     /// <summary>
+    /// Данные события изменения состояния VST3-плагина.
+    /// </summary>
+    public class VSTStateChangedEventArgs : EventArgs
+    {
+        /// <summary>Новое состояние плагина в формате <see cref="Vst3Plugin.SaveState"/>.</summary>
+        public byte[] State { get; }
+
+        public VSTStateChangedEventArgs(byte[] state)
+        {
+            State = state;
+        }
+    }
+
+    /// <summary>
     /// Гитарный тон на основе VST3-плагина (stereo-in / stereo-out).
     /// </summary>
     /// <remarks>
@@ -43,7 +57,27 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         private int outChannels;
         private int maxBlockSize;
 
+        // Интервал (мс) опроса значений параметров, пока открыт редактор.
+        // В NAudio.Vst3 нет события об изменении параметров из редактора плагина
+        // (Vst3ComponentHandler - internal), поэтому значения опрашиваются периодически.
+        private const int StatePollIntervalMs = 250;
+
+        // Таймер опроса и снимок значений параметров.
+        // Создаются и останавливаются только в потоке VST.
+        private System.Windows.Forms.Timer? statePollTimer;
+        private double[]? paramSnapshot;
+
         #endregion Поля
+
+        #region События
+
+        /// <summary>
+        /// Возникает при изменении состояния плагина: смена параметра в редакторе
+        /// или закрытие редактора. Вызывается в потоке VST.
+        /// </summary>
+        public event EventHandler<VSTStateChangedEventArgs>? StateChanged;
+
+        #endregion События
 
         #region Основные функции
 
@@ -75,7 +109,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             {
                 try
                 {
-                    DoLoad(pluginPath);
+                    DoLoad(pluginPath, desc.State);
                 }
                 catch (Exception ex)
                 {
@@ -92,7 +126,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         }
 
         // Выполняется в потоке VST
-        private void DoLoad(string path)
+        private void DoLoad(string path, byte[] state)
         {
             try
             {
@@ -109,6 +143,22 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                     throw new InvalidOperationException("В плагине нет класса аудио-модуля.");
 
                 Vst3Plugin activePlugin = module.CreatePlugin(classInfo, Consts.SampleRate, RequestedBlockSize);
+
+                // Восстанавливаем состояние плагина из описания, если оно передано.
+                // Повреждённое состояние не должно мешать загрузке плагина:
+                // в этом случае продолжаем с настройками по умолчанию.
+                if (state is { Length: > 0 })
+                {
+                    try
+                    {
+                        activePlugin.LoadState(state);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[VSTGuitarTone] Не удалось загрузить состояние плагина '{Path.GetFileName(path)}': {ex.Message}");
+                    }
+                }
 
                 inChannels = activePlugin.InputChannelCount;
                 outChannels = activePlugin.OutputChannelCount;
@@ -251,6 +301,9 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                     };
 
                     view = editorView;
+
+                    // Пока редактор открыт, отслеживаем изменение параметров плагина
+                    StartStatePolling();
                 }
                 catch (Exception ex)
                 {
@@ -268,6 +321,9 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         // Выполняется в потоке VST
         private void CloseEditorCore()
         {
+            // Прерываем отслеживание изменений параметров
+            StopStatePolling();
+
             if (view == null)
                 return;
 
@@ -280,6 +336,9 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             Form? form = vstHost.HostForm;
             if (form != null && !form.IsDisposed)
                 form.Hide();
+
+            // Передаём актуальное состояние плагина после закрытия редактора
+            PublishStateChanged();
         }
 
         private static void LogEditorError(string stage, Exception ex)
@@ -289,6 +348,99 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         #endregion Редактор
 
+        #region Состояние плагина
+
+        /// <summary>
+        /// Запускает опрос значений параметров плагина, пока открыт редактор.
+        /// Выполняется в потоке VST.
+        /// </summary>
+        private void StartStatePolling()
+        {
+            StopStatePolling();
+
+            // Начальный снимок: само открытие редактора не считается изменением состояния
+            paramSnapshot = ReadParameterValues();
+
+            statePollTimer = new System.Windows.Forms.Timer { Interval = StatePollIntervalMs };
+            statePollTimer.Tick += OnStatePollTick;
+            statePollTimer.Start();
+        }
+
+        /// <summary>
+        /// Останавливает опрос значений параметров. Выполняется в потоке VST.
+        /// </summary>
+        private void StopStatePolling()
+        {
+            if (statePollTimer != null)
+            {
+                statePollTimer.Stop();
+                statePollTimer.Tick -= OnStatePollTick;
+                statePollTimer.Dispose();
+                statePollTimer = null;
+            }
+
+            paramSnapshot = null;
+        }
+
+        // Выполняется в потоке VST
+        private void OnStatePollTick(object? sender, EventArgs e)
+        {
+            if (Volatile.Read(ref plugin) == null)
+            {
+                // Плагин уже освобождён - прекращаем опрос
+                StopStatePolling();
+                return;
+            }
+
+            double[] values = ReadParameterValues();
+
+            if (paramSnapshot != null
+                && paramSnapshot.Length == values.Length
+                && paramSnapshot.SequenceEqual(values))
+                return; // Параметры не изменились
+
+            paramSnapshot = values;
+            PublishStateChanged();
+        }
+
+        // Выполняется в потоке VST
+        private double[] ReadParameterValues()
+        {
+            Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
+            if (activePlugin == null)
+                return Array.Empty<double>();
+
+            Vst3ParameterCollection parameters = activePlugin.Parameters;
+            double[] values = new double[parameters.Count];
+            for (int i = 0; i < parameters.Count; i++)
+                values[i] = parameters[i].NormalizedValue;
+
+            return values;
+        }
+
+        /// <summary>
+        /// Сохраняет состояние плагина (Vst3Plugin.SaveState) и вызывает событие
+        /// <see cref="StateChanged"/>. Выполняется в потоке VST.
+        /// </summary>
+        private void PublishStateChanged()
+        {
+            Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
+            if (activePlugin == null)
+                return;
+
+            try
+            {
+                byte[] state = activePlugin.SaveState();
+                StateChanged?.Invoke(this, new VSTStateChangedEventArgs(state));
+            }
+            catch (Exception ex)
+            {
+                LogEditorError("PublishStateChanged", ex);
+            }
+        }
+
+        #endregion Состояние плагина
+
         #endregion Основные функции
 
         #region IDisposable
@@ -296,6 +448,9 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         // Выполняется в потоке VST
         private void DisposeCurrent()
         {
+            // Прерываем опрос параметров до освобождения плагина
+            StopStatePolling();
+
             bool hadPlugin = Volatile.Read(ref plugin) != null;
 
             // Редактор должен быть закрыт до плагина: нативный view принадлежит

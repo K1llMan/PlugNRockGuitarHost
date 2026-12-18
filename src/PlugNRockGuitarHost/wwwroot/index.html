@@ -133,8 +133,8 @@
             { "type": "setVolumeBalance", "parameters": 0.5 },
             // VST3: список плагинов, загрузка, редактор (для активации лицензии)
             { "type": "getVSTPlugins", "parameters": null },
-            { "type": "openVstEditor", "parameters": null },
-            { "type": "closeVstEditor", "parameters": null },
+            { "type": "openVSTEditor", "parameters": null },
+            { "type": "closeVSTEditor", "parameters": null },
         ];
 
         const commandRow = document.getElementById("commands");
@@ -159,6 +159,26 @@
             logDiv.scrollTop = logDiv.scrollHeight;
         }
 
+        // Обработчики входящих сообщений сервера по типу (type).
+        // Сообщения без обработчика логируются целиком.
+        const messageHandlers = {
+            // Новое состояние VST3-плагина тона: смена параметра в редакторе
+            // или закрытие редактора. parameters: {"name": "<имя тона>", "state": "<base64>"}
+            vstState: (msg) => {
+                const params = JSON.parse(msg.parameters);
+                const sizeBytes = params.state ? atob(params.state).length : 0;
+                log(`Сервер: состояние VST "${params.name}" обновлено (${sizeBytes} байт)`);
+            },
+        };
+
+        function handleMessage(decoded) {
+            const handler = messageHandlers[decoded.type];
+            if (handler)
+                handler(decoded);
+            else
+                log(`Сервер: ${JSON.stringify(decoded)}`);
+        }
+
         function setConnected(connected) {
             document.getElementById("btnConnect").disabled = connected;
             document.getElementById("btnDisconnect").disabled = !connected;
@@ -179,7 +199,7 @@
 
             ws.onmessage = (event) => {
                 let decoded = MessagePack.decode(event.data);
-                log(`Сервер: ${JSON.stringify(decoded)}`)
+                handleMessage(decoded);
             };
 
             ws.onclose = () => {

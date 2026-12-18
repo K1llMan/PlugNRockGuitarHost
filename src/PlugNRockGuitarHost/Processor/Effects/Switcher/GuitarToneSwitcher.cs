@@ -4,6 +4,24 @@ using PlugNRockGuitarHost.Processor.Models;
 
 namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 {
+    /// <summary>
+    /// Данные события изменения состояния VST3-плагина гитарного тона.
+    /// </summary>
+    public class VSTToneStateChangedEventArgs : EventArgs
+    {
+        /// <summary>Имя тона - ключ в словаре, переданном в <see cref="GuitarToneSwitcher.Init"/>.</summary>
+        public string Name { get; }
+
+        /// <summary>Новое состояние плагина в формате Vst3Plugin.SaveState.</summary>
+        public byte[] State { get; }
+
+        public VSTToneStateChangedEventArgs(string name, byte[] state)
+        {
+            Name = name;
+            State = state;
+        }
+    }
+
     public class GuitarToneSwitcher : BasicEffect
     {
         #region Поля
@@ -31,6 +49,16 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         #endregion Переключение эффектов
 
         #endregion Поля
+
+        #region События
+
+        /// <summary>
+        /// Возникает при изменении состояния VST3-плагина тона: смена параметра
+        /// в редакторе плагина или закрытие редактора. Вызывается в потоке VST.
+        /// </summary>
+        public event EventHandler<VSTToneStateChangedEventArgs>? VstStateChanged;
+
+        #endregion События
 
         #region Вспомогательные функции
 
@@ -170,6 +198,17 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             effects = options
                 .Where(o => IsToneAvailable(o.Value))
                 .ToDictionary(o => o.Key, o => CreateTone(o.Value));
+
+            // Подписываемся на изменения состояния VST-тонов, чтобы пробросить их наружу
+            foreach (KeyValuePair<string, GuitarTone> effect in effects)
+            {
+                if (effect.Value is VSTGuitarTone vstTone)
+                {
+                    string toneName = effect.Key;
+                    vstTone.StateChanged += (sender, e) =>
+                        VstStateChanged?.Invoke(this, new VSTToneStateChangedEventArgs(toneName, e.State));
+                }
+            }
         }
 
         public void SetEffect(string name)
