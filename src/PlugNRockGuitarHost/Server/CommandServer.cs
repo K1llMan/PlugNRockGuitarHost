@@ -225,6 +225,7 @@ namespace PlugNRockGuitarHost.Server
                         toneSwitcher.SetEffect(effect);
                     return null;
                 }),
+                new GetVSTPluginsCommand(_ => toneSwitcher.GetAvailableVSTPlugins()),
                 new OpenVSTEditorCommand(_ => {
                     toneSwitcher.OpenEditor();
                     return null;

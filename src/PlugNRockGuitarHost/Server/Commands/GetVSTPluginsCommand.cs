@@ -1,12 +1,10 @@
-using PlugNRockGuitarHost.Processor.Models;
-
 namespace PlugNRockGuitarHost.Server.Commands
 {
-    public class GetVSTPluginsCommand : BasicCommand<object, VSTPluginInfo[]>
+    public class GetVSTPluginsCommand : BasicCommand<object, string[]>
     {
         public override string Type => "getVSTPlugins";
 
-        public GetVSTPluginsCommand(Func<object?, VSTPluginInfo[]?> action) : base(action)
+        public GetVSTPluginsCommand(Func<object?, string[]?> action) : base(action)
         {
         }
     }

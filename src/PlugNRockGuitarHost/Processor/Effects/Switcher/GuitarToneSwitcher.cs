@@ -1,4 +1,6 @@
-﻿using PlugNRockGuitarHost.Processor.Models;
+﻿using NAudio.Vst3;
+
+using PlugNRockGuitarHost.Processor.Models;
 
 namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 {
@@ -192,6 +194,21 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         {
             if (currentEffect is VSTGuitarTone tone)
                 tone.CloseEditor();
+        }
+
+        /// <summary>
+        /// Возвращает имена установленных VST3-плагинов, дедуплицированные по имени
+        /// и отсортированные по алфавиту. Модули плагинов не загружаются -
+        /// выполняется только перечисление файловых путей стандартных папок
+        /// установки (Vst3PluginScanner.DefaultSearchPaths).
+        /// </summary>
+        public string[] GetAvailableVSTPlugins()
+        {
+            return Vst3PluginScanner.EnumerateInstalled()
+                .Select(m => m.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
 
         #endregion Основные функции
