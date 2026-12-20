@@ -9,6 +9,11 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
     {
         #region Свойства
 
+        /// <summary>
+        /// Название тона
+        /// </summary>
+        protected string Name { get; }
+
         /// <summary>Описание, по которому создан тон.</summary>
         protected GuitarToneDescriptor Descriptor { get; }
 
@@ -16,8 +21,9 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         #region Основные функции
 
-        protected GuitarTone(GuitarToneDescriptor desc)
+        protected GuitarTone(string name, GuitarToneDescriptor desc)
         {
+            Name = name;
             Descriptor = desc;
         }
 

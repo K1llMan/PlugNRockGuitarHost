@@ -1,5 +1,7 @@
-using NAudio.Vst3;
+﻿using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 
+using NAudio.Vst3;
 using PlugNRockGuitarHost.Processor.Models;
 
 namespace PlugNRockGuitarHost.Processor.Effects.Switcher
@@ -22,33 +24,124 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
     /// Гитарный тон на основе VST3-плагина (stereo-in / stereo-out).
     /// </summary>
     /// <remarks>
-    /// Плагин загружается синхронно при создании тона, в выделенном потоке VST
-    /// (<see cref="VSTHostThread"/>): некоторые плагины (например, с проверкой
-    /// лицензии) требуют оконный контекст и цикл сообщений на потоке
-    /// инициализации. Обработка звука идёт в реальном времени в ASIO-колбэке:
-    /// монофонический вход дублируется в стерео, буферы чередуются/расчередуются
-    /// через заранее выделенные scratch-буферы (без аллокаций в аудиопотоке),
-    /// а при необходимости режутся на чанки по <see cref="Vst3Plugin.MaxBlockSize"/>.
+    /// Использует кэш путей установленных VST3-модулей и пул загруженных нативных
+    /// библиотек (<see cref="Vst3Module"/>): один модуль в памяти порождает независимые
+    /// экземпляры <see cref="Vst3Plugin"/> с собственным состоянием и параметрами,
+    /// исключая повторную загрузку DLL и проверку лицензии при создании до 25 плагинов.
     /// </remarks>
     public class VSTGuitarTone : GuitarTone
     {
+        #region Кэш путей и пул модулей
+
+        private sealed class CachedModuleEntry
+        {
+            public required Vst3Module Module { get; init; }
+            public required Vst3ClassInfo AudioClass { get; init; }
+        }
+
+        // Однократное сканирование установленных плагинов на диске (потокобезопасно, лениво)
+        private static readonly Lazy<ConcurrentDictionary<string, string>> CachedPluginPaths = new(() =>
+        {
+            ConcurrentDictionary<string, string> dict = new(StringComparer.OrdinalIgnoreCase);
+            foreach (Vst3ModuleInfo info in Vst3PluginScanner.EnumerateInstalled())
+            {
+                dict.TryAdd(info.Name, info.Path);
+            }
+            return dict;
+        }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        // Пул загруженных библиотек Vst3Module (доступ строго из общего потока VSTHostThread)
+        private static readonly Dictionary<string, CachedModuleEntry> LoadedModules = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Возвращает путь установленного VST3-плагина по имени из кэша (O(1)).
+        /// </summary>
+        public static string? FindPluginPath(string name)
+        {
+            return CachedPluginPaths.Value.TryGetValue(name, out string? path) ? path : null;
+        }
+
+        /// <summary>
+        /// Возвращает отсортированный список имён всех доступных VST3-плагинов из кэша.
+        /// </summary>
+        public static string[] GetCachedPluginNames()
+        {
+            return CachedPluginPaths.Value.Keys
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        /// <summary>
+        /// Принудительно сбрасывает кэш путей (например, если пользователь установил новый плагин).
+        /// </summary>
+        public static void InvalidatePluginPathCache()
+        {
+            if (!CachedPluginPaths.IsValueCreated)
+                return;
+
+            CachedPluginPaths.Value.Clear();
+            foreach (Vst3ModuleInfo info in Vst3PluginScanner.EnumerateInstalled())
+            {
+                CachedPluginPaths.Value.TryAdd(info.Name, info.Path);
+            }
+        }
+
+        /// <summary>
+        /// Фоновый прогрев кэша путей при старте приложения.
+        /// </summary>
+        public static void WarmUp()
+        {
+            _ = Task.Run(() => _ = CachedPluginPaths.Value);
+        }
+
+        /// <summary>
+        /// Синхронный прогрев кэша путей (используется перед пакетной проверкой доступности).
+        /// </summary>
+        public static void WarmUpSync()
+        {
+            _ = CachedPluginPaths.Value;
+        }
+
+        /// <summary>
+        /// Выгружает все закэшированные модули из памяти (вызывать при завершении работы приложения).
+        /// </summary>
+        public static void ClearModulePool()
+        {
+            VSTHostThread host = VSTHostThread.Acquire();
+            try
+            {
+                host.Invoke(() =>
+                {
+                    foreach (CachedModuleEntry entry in LoadedModules.Values)
+                    {
+                        try { entry.Module.Dispose(); } catch { }
+                    }
+                    LoadedModules.Clear();
+                });
+            }
+            finally
+            {
+                host.Release();
+            }
+        }
+
+        #endregion Кэш путей и пул модулей
+
         #region Поля
 
-        // Максимальный размер блока, запрашиваемый у плагина при CreatePlugin.
-        // Если буфер ASIO больше - звук обрабатывается чанками этого размера.
         private const int RequestedBlockSize = 1024;
-
-        // Пауза (мс) перед уничтожением плагина, чтобы дать завершиться
-        // уже идущим аудиоподпискам.
         private const int SwapGraceMs = 100;
 
-        private readonly VSTHostThread vstHost = new();
-
-        private Vst3Module? module;
+        private readonly VSTHostThread vstHost;
 
         // Доступ к плагину из аудиопотока выполняется только через Volatile.Read/Write
         private Vst3Plugin? plugin;
         private Vst3PluginView? view;
+        private VstEditorForm? editorForm;
+
+        private const int StatePollIntervalMs = 250;
+        private System.Windows.Forms.Timer? statePollTimer;
+        private double[]? paramSnapshot;
 
         // Заранее выделенные scratch-буферы для чередования (без аллокаций в аудиопотоке)
         private float[]? inBuffer;
@@ -56,16 +149,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         private int inChannels;
         private int outChannels;
         private int maxBlockSize;
-
-        // Интервал (мс) опроса значений параметров, пока открыт редактор.
-        // В NAudio.Vst3 нет события об изменении параметров из редактора плагина
-        // (Vst3ComponentHandler - internal), поэтому значения опрашиваются периодически.
-        private const int StatePollIntervalMs = 250;
-
-        // Таймер опроса и снимок значений параметров.
-        // Создаются и останавливаются только в потоке VST.
-        private System.Windows.Forms.Timer? statePollTimer;
-        private double[]? paramSnapshot;
 
         #endregion Поля
 
@@ -79,32 +162,56 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         #endregion События
 
-        #region Основные функции
+        #region Вспомогательный класс окна
 
         /// <summary>
-        /// Ищет путь установленного VST3-плагина по имени.
-        /// Поиск идёт по стандартным папкам установки (Vst3PluginScanner.DefaultSearchPaths);
-        /// результаты EnumerateInstalled дедуплицируются по имени.
+        /// Инструментальная форма редактора VST3, исключённая из Alt+Tab / Win+Tab
+        /// за счёт стиля WS_EX_TOOLWINDOW и отсутствия привязки к межпроцессному Owner.
         /// </summary>
-        public static string? FindPluginPath(string name)
+        private sealed class VstEditorForm : Form
         {
-            return Vst3PluginScanner.EnumerateInstalled()
-                .FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase))
-                ?.Path;
+            private const int WS_EX_TOOLWINDOW = 0x00000080;
+
+            public VstEditorForm()
+            {
+                ShowInTaskbar = false;
+                FormBorderStyle = FormBorderStyle.FixedSingle;
+                MaximizeBox = false;
+                MinimizeBox = false;
+                StartPosition = FormStartPosition.Manual;
+            }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= WS_EX_TOOLWINDOW;
+                    return cp;
+                }
+            }
         }
 
-        public VSTGuitarTone(VSTDescriptor desc) : base(desc)
+        #endregion Вспомогательный класс окна
+
+        #region Основные функции
+
+        // Приватный конструктор для пакетного создания внутри общего STA-потока
+        private VSTGuitarTone(string name, VSTDescriptor desc, VSTHostThread sharedHost) : base(name, desc)
         {
-            // Ищем путь плагина по имени среди установленных
+            vstHost = sharedHost;
+        }
+
+        public VSTGuitarTone(string name, VSTDescriptor desc) : base(name, desc)
+        {
             string pluginPath = FindPluginPath(desc.Name)
                 ?? throw new FileNotFoundException(
                     $"VST3-плагин '{desc.Name}' не найден среди установленных.", desc.Name);
 
-            vstHost.Start();
+            vstHost = VSTHostThread.Acquire();
 
             Exception? loadError = null;
 
-            // Загрузка выполняется в потоке VST (оконный контекст и цикл сообщений)
             vstHost.Invoke(() =>
             {
                 try
@@ -119,34 +226,88 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
             if (loadError != null || Volatile.Read(ref plugin) == null)
             {
-                vstHost.Dispose();
+                vstHost.Release();
                 throw new InvalidOperationException(
                     $"Не удалось загрузить VST3-плагин '{desc.Name}'.", loadError);
             }
         }
 
-        // Выполняется в потоке VST
+        /// <summary>
+        /// Пакетно создаёт пачку VST-тонов за один проход в общем STA-потоке
+        /// без накладных расходов на многократные межпоточные Invoke.
+        /// </summary>
+        public static Task CreateBatchAsync(
+            IEnumerable<(string Name, VSTDescriptor Descriptor)> items,
+            ConcurrentDictionary<string, GuitarTone> target,
+            CancellationToken cancellationToken = default)
+        {
+            List<(string Name, VSTDescriptor Descriptor)> batch = items.ToList();
+            if (batch.Count == 0)
+                return Task.CompletedTask;
+
+            TaskCompletionSource tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            VSTHostThread host = VSTHostThread.Acquire();
+
+            host.Post(() =>
+            {
+                try
+                {
+                    foreach ((string toneName, VSTDescriptor desc) in batch)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            tcs.TrySetCanceled(cancellationToken);
+                            return;
+                        }
+
+                        string? pluginPath = FindPluginPath(desc.Name);
+                        if (pluginPath == null)
+                            continue;
+
+                        // Захватываем ссылку на общий STA-поток для каждого созданного тона
+                        VSTGuitarTone tone = new(toneName, desc, VSTHostThread.Acquire());
+                        try
+                        {
+                            tone.DoLoad(pluginPath, desc.State);
+                            target[toneName] = tone;
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                $"[VSTGuitarTone] Ошибка пакетной загрузки тона '{toneName}' ({desc.Name}): {ex}");
+                            tone.Dispose();
+                        }
+                    }
+
+                    tcs.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+                finally
+                {
+                    host.Release();
+                }
+            });
+
+            return tcs.Task;
+        }
+
+        // Выполняется в общем потоке VST
         private void DoLoad(string path, byte[] state)
         {
+            CachedModuleEntry entry = GetOrLoadModuleEntry(path);
+
+            // Каждый вызов CreatePlugin создаёт полностью изолированный экземпляр
+            // процессора и контроллера параметров со своим независимым состоянием.
+            Vst3Plugin activePlugin = entry.Module.CreatePlugin(
+                entry.AudioClass,
+                Consts.SampleRate,
+                RequestedBlockSize);
+
             try
             {
-                module = Vst3Module.Load(path);
-
-                IReadOnlyList<Vst3ClassInfo> classes = module.GetClasses();
-
-                // Предпочитаем классы эффектов; при отсутствии - любой аудио-модуль
-                Vst3ClassInfo? classInfo =
-                    classes.FirstOrDefault(c => c.IsAudioModule && c.IsEffect)
-                    ?? classes.FirstOrDefault(c => c.IsAudioModule);
-
-                if (classInfo == null)
-                    throw new InvalidOperationException("В плагине нет класса аудио-модуля.");
-
-                Vst3Plugin activePlugin = module.CreatePlugin(classInfo, Consts.SampleRate, RequestedBlockSize);
-
-                // Восстанавливаем состояние плагина из описания, если оно передано.
-                // Повреждённое состояние не должно мешать загрузке плагина:
-                // в этом случае продолжаем с настройками по умолчанию.
                 if (state is { Length: > 0 })
                 {
                     try
@@ -166,14 +327,45 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                 inBuffer = new float[maxBlockSize * inChannels];
                 outBuffer = new float[maxBlockSize * outChannels];
 
-                // Публикация: сначала буферы и параметры, затем сам плагин для аудиопотока
                 Volatile.Write(ref plugin, activePlugin);
             }
             catch
             {
-                // Не оставляем загруженный модуль без плагина
-                try { module?.Dispose(); } catch { /* игнорируем */ }
-                module = null;
+                try { activePlugin.Dispose(); } catch { }
+                throw;
+            }
+        }
+
+        // Выполняется в общем потоке VST
+        private static CachedModuleEntry GetOrLoadModuleEntry(string path)
+        {
+            if (LoadedModules.TryGetValue(path, out CachedModuleEntry? existing))
+                return existing;
+
+            Vst3Module loadedModule = Vst3Module.Load(path);
+            try
+            {
+                IReadOnlyList<Vst3ClassInfo> classes = loadedModule.GetClasses();
+
+                Vst3ClassInfo? classInfo =
+                    classes.FirstOrDefault(c => c.IsAudioModule && c.IsEffect)
+                    ?? classes.FirstOrDefault(c => c.IsAudioModule);
+
+                if (classInfo == null)
+                    throw new InvalidOperationException("В плагине нет класса аудио-модуля.");
+
+                CachedModuleEntry entry = new()
+                {
+                    Module = loadedModule,
+                    AudioClass = classInfo
+                };
+
+                LoadedModules[path] = entry;
+                return entry;
+            }
+            catch
+            {
+                try { loadedModule.Dispose(); } catch { }
                 throw;
             }
         }
@@ -182,7 +374,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         {
             Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
             if (activePlugin == null)
-                return; // passthrough: left/right уже содержат вход
+                return;
 
             int frames = left.Length;
             int currentInChannels = inChannels;
@@ -198,7 +390,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                 {
                     int blockFrames = Math.Min(frames - offset, currentMaxBlockSize);
 
-                    // Монофонический вход -> чередующийся вход плагина
                     Span<float> inSlice = currentInBuffer.AsSpan(0, blockFrames * currentInChannels);
                     if (currentInChannels == 1)
                     {
@@ -213,10 +404,8 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                         }
                     }
 
-                    // Обработка блока
                     activePlugin.Process(inSlice, currentOutBuffer.AsSpan(0, blockFrames * currentOutChannels), blockFrames);
 
-                    // Чередующийся выход плагина -> left/right
                     Span<float> outSlice = currentOutBuffer.AsSpan(0, blockFrames * currentOutChannels);
                     if (outChannels == 1)
                     {
@@ -237,7 +426,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             }
             catch (Exception)
             {
-                // Ошибка плагина не должна рвать аудиопоток - откатываемся к passthrough
                 input.CopyTo(left);
                 input.CopyTo(right);
             }
@@ -246,99 +434,177 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         #region Редактор
 
         /// <summary>
-        /// Открывает окно редактора плагина в потоке VST.
-        /// Используется для первичной активации (например, проверка лицензии Neural DSP).
+        /// Открывает окно редактора плагина поверх Tauri или закрывает его при повторном вызове.
         /// </summary>
-        public void OpenEditor()
+        public void OpenEditor(IntPtr window)
         {
             vstHost.Post(() =>
             {
+                if (editorForm != null && !editorForm.IsDisposed && editorForm.Visible)
+                {
+                    CloseEditorCore();
+                    return;
+                }
+
+                CleanupEditorState();
+
                 Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
                 if (activePlugin == null)
                     return;
 
+                Vst3PluginView? editorView = null;
+                VstEditorForm? form = null;
+
                 try
                 {
-                    // Если редактор уже открыт - закрываем его
-                    if (view != null)
-                    {
-                        try { view.Detach(); } catch (Exception ex) { LogEditorError("Detach(old)", ex); }
-                        try { view.Dispose(); } catch (Exception ex) { LogEditorError("Dispose(old)", ex); }
-                        view = null;
-                    }
-
-                    Vst3PluginView? editorView = activePlugin.CreateView();
+                    editorView = activePlugin.CreateView();
                     if (editorView == null)
                         return;
 
-                    Form? form = vstHost.HostForm;
-                    if (form == null || form.IsDisposed)
+                    form = new VstEditorForm
                     {
-                        editorView.Dispose();
-                        return;
+                        Text = $"{Name} - {((VSTDescriptor)Descriptor).Name}",
+                        TopMost = true
+                    };
+
+                    form.FormClosing += (sender, args) =>
+                    {
+                        DetachAndDisposeView();
+                    };
+
+                    form.FormClosed += (sender, args) =>
+                    {
+                        if (ReferenceEquals(editorForm, form))
+                            editorForm = null;
+                    };
+
+                    Vst3ViewSize initialSize = editorView.GetSize();
+                    if (initialSize.Width > 0 && initialSize.Height > 0)
+                        form.ClientSize = new Size(initialSize.Width, initialSize.Height);
+
+                    PositionFormOverTauri(form, window);
+
+                    form.Show();
+                    form.Update();
+
+                    float scale = form.DeviceDpi / 96f;
+                    editorView.AttachTo(form.Handle, scale);
+
+                    Vst3ViewSize attachedSize = editorView.GetSize();
+                    if (attachedSize.Width > 0 && attachedSize.Height > 0 &&
+                        (attachedSize.Width != form.ClientSize.Width || attachedSize.Height != form.ClientSize.Height))
+                    {
+                        form.ClientSize = new Size(attachedSize.Width, attachedSize.Height);
+                        PositionFormOverTauri(form, window);
                     }
 
-                    // Встраиваем редактор в сервисное окно с учётом DPI
-                    float scale = form.DeviceDpi / 96f;
-                    editorView.AttachTo(vstHost.HostHandle, scale);
-
-                    Vst3ViewSize size = editorView.GetSize();
-                    form.ClientSize = new Size(size.Width, size.Height);
-
-                    // Показываем окно на экране (по центру)
-                    Rectangle bounds = Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
-                    int x = Math.Max(0, bounds.X + (bounds.Width - form.Width) / 2);
-                    int y = Math.Max(0, bounds.Y + (bounds.Height - form.Height) / 2);
-                    form.Location = new Point(x, y);
-                    form.Show();
-                    form.BringToFront();
-                    form.Activate();
-
-                    // Плагин может сам запросить изменение размера окна
                     editorView.Resized += (sender, newSize) =>
                     {
-                        form.ClientSize = new Size(newSize.Width, newSize.Height);
+                        if (!form.IsDisposed && newSize.Width > 0 && newSize.Height > 0)
+                        {
+                            form.ClientSize = new Size(newSize.Width, newSize.Height);
+                        }
                     };
 
                     view = editorView;
+                    editorForm = form;
 
-                    // Пока редактор открыт, отслеживаем изменение параметров плагина
+                    ActivateEditorWindow(form);
                     StartStatePolling();
                 }
                 catch (Exception ex)
                 {
                     LogEditorError("OpenEditor", ex);
+                    try { editorView?.Detach(); } catch { }
+                    try { editorView?.Dispose(); } catch { }
+                    try { form?.Dispose(); } catch { }
+                    view = null;
+                    editorForm = null;
                 }
             });
         }
 
-        /// <summary>Закрывает окно редактора плагина.</summary>
-        public void CloseEditor()
+        private static void PositionFormOverTauri(Form form, IntPtr tauriHwnd)
         {
-            vstHost.Post(CloseEditorCore);
+            Rectangle targetArea;
+
+            if (tauriHwnd != IntPtr.Zero && IsWindow(tauriHwnd) && GetWindowRect(tauriHwnd, out RECT tauriRect))
+            {
+                targetArea = Rectangle.FromLTRB(tauriRect.Left, tauriRect.Top, tauriRect.Right, tauriRect.Bottom);
+            }
+            else
+            {
+                targetArea = Screen.PrimaryScreen?.WorkingArea ?? Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
+            }
+
+            int x = targetArea.X + (targetArea.Width - form.Width) / 2;
+            int y = targetArea.Y + (targetArea.Height - form.Height) / 2;
+
+            Rectangle screenBounds = Screen.FromRectangle(targetArea).WorkingArea;
+            x = Math.Clamp(x, screenBounds.Left, Math.Max(screenBounds.Left, screenBounds.Right - form.Width));
+            y = Math.Clamp(y, screenBounds.Top, Math.Max(screenBounds.Top, screenBounds.Bottom - form.Height));
+
+            form.Location = new Point(x, y);
         }
 
-        // Выполняется в потоке VST
         private void CloseEditorCore()
         {
-            // Прерываем отслеживание изменений параметров
+            DetachAndDisposeView();
+
+            VstEditorForm? form = editorForm;
+            editorForm = null;
+
+            if (form != null && !form.IsDisposed)
+            {
+                form.TopMost = false;
+                form.Close();
+                form.Dispose();
+            }
+        }
+
+        private void CleanupEditorState()
+        {
+            DetachAndDisposeView();
+
+            VstEditorForm? form = editorForm;
+            editorForm = null;
+
+            if (form != null && !form.IsDisposed)
+            {
+                try { form.Dispose(); } catch { }
+            }
+        }
+
+        private void DetachAndDisposeView()
+        {
             StopStatePolling();
 
-            if (view == null)
-                return;
-
-            try { view.Detach(); } catch (Exception ex) { LogEditorError("Detach", ex); }
-            try { view.Dispose(); } catch (Exception ex) { LogEditorError("Dispose", ex); }
+            Vst3PluginView? currentView = view;
             view = null;
 
-            // Скрываем сервисное окно (а не уводим за экран): тогда
-            // следующий OpenEditor корректно покажет его через form.Show().
-            Form? form = vstHost.HostForm;
-            if (form != null && !form.IsDisposed)
-                form.Hide();
+            if (currentView != null)
+            {
+                try { currentView.Detach(); } catch (Exception ex) { LogEditorError("Detach", ex); }
+                try { currentView.Dispose(); } catch (Exception ex) { LogEditorError("Dispose", ex); }
+                PublishStateChanged();
+            }
+        }
 
-            // Передаём актуальное состояние плагина после закрытия редактора
-            PublishStateChanged();
+        private static void ActivateEditorWindow(Form form)
+        {
+            try
+            {
+                form.Activate();
+                if (!SetForegroundWindow(form.Handle))
+                {
+                    keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    SetForegroundWindow(form.Handle);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogEditorError("ActivateEditorWindow", ex);
+            }
         }
 
         private static void LogEditorError(string stage, Exception ex)
@@ -346,19 +612,42 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             System.Diagnostics.Debug.WriteLine($"[VSTGuitarTone] Ошибка редактора на этапе '{stage}': {ex}");
         }
 
+        #region P/Invoke
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private const byte VK_MENU = 0x12;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        #endregion P/Invoke
+
         #endregion Редактор
 
         #region Состояние плагина
 
-        /// <summary>
-        /// Запускает опрос значений параметров плагина, пока открыт редактор.
-        /// Выполняется в потоке VST.
-        /// </summary>
         private void StartStatePolling()
         {
             StopStatePolling();
-
-            // Начальный снимок: само открытие редактора не считается изменением состояния
             paramSnapshot = ReadParameterValues();
 
             statePollTimer = new System.Windows.Forms.Timer { Interval = StatePollIntervalMs };
@@ -366,9 +655,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             statePollTimer.Start();
         }
 
-        /// <summary>
-        /// Останавливает опрос значений параметров. Выполняется в потоке VST.
-        /// </summary>
         private void StopStatePolling()
         {
             if (statePollTimer != null)
@@ -382,12 +668,10 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             paramSnapshot = null;
         }
 
-        // Выполняется в потоке VST
         private void OnStatePollTick(object? sender, EventArgs e)
         {
             if (Volatile.Read(ref plugin) == null)
             {
-                // Плагин уже освобождён - прекращаем опрос
                 StopStatePolling();
                 return;
             }
@@ -397,13 +681,12 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             if (paramSnapshot != null
                 && paramSnapshot.Length == values.Length
                 && paramSnapshot.SequenceEqual(values))
-                return; // Параметры не изменились
+                return;
 
             paramSnapshot = values;
             PublishStateChanged();
         }
 
-        // Выполняется в потоке VST
         private double[] ReadParameterValues()
         {
             Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
@@ -418,10 +701,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             return values;
         }
 
-        /// <summary>
-        /// Сохраняет состояние плагина (Vst3Plugin.SaveState) и вызывает событие
-        /// <see cref="StateChanged"/>. Выполняется в потоке VST.
-        /// </summary>
         private void PublishStateChanged()
         {
             Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
@@ -445,35 +724,22 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         #region IDisposable
 
-        // Выполняется в потоке VST
         private void DisposeCurrent()
         {
-            // Прерываем опрос параметров до освобождения плагина
-            StopStatePolling();
+            CloseEditorCore();
 
             bool hadPlugin = Volatile.Read(ref plugin) != null;
 
-            // Редактор должен быть закрыт до плагина: нативный view принадлежит
-            // контроллеру, и его освобождение после terminate плагина не определено.
-            if (view != null)
-            {
-                try { view.Detach(); } catch (Exception ex) { LogEditorError("DisposeCurrent.Detach", ex); }
-                try { view.Dispose(); } catch (Exception ex) { LogEditorError("DisposeCurrent.Dispose", ex); }
-                view = null;
-            }
-
             if (hadPlugin)
             {
-                // Убираем плагин из аудиопотока и ждём завершения идущих колбэков
                 Volatile.Write(ref plugin, null);
                 Thread.Sleep(SwapGraceMs);
             }
 
-            try { plugin?.Dispose(); } catch { /* игнорируем */ }
+            // Освобождаем только конкретный экземпляр плагина;
+            // нативный Vst3Module остаётся в пуле для мгновенного повторного использования
+            try { plugin?.Dispose(); } catch { }
             plugin = null;
-
-            try { module?.Dispose(); } catch { /* игнорируем */ }
-            module = null;
 
             inBuffer = null;
             outBuffer = null;
@@ -481,12 +747,8 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         public override void Dispose()
         {
-            // На этом моменте звук уже остановлен
-            // (GuitarProcessor.Dispose: Stop -> Device.Dispose -> Clear)
             vstHost.Invoke(() => DisposeCurrent());
-
-            vstHost.Dispose();
-
+            vstHost.Release();
             base.Dispose();
         }
 

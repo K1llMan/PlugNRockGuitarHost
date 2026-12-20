@@ -79,22 +79,36 @@ namespace PlugNRockGuitarHost.Server
                     CancellationToken.None);
         }
 
-        private async Task GetMessageAsync(WebSocket webSocket)
+        private async Task<WebSocketReceiveResult> ReadMessage(WebSocket socket, MemoryStream ms)
         {
             byte[] buffer = new byte[1024 * 4];
+            WebSocketReceiveResult result;
+
+            do
+            {
+                result = await socket.ReceiveAsync(buffer, CancellationToken.None);
+                ms.Write(buffer, 0, result.Count);
+            }
+            while (!result.EndOfMessage);
+
+            return result;
+        }
+
+        private async Task GetMessageAsync(WebSocket webSocket)
+        {
+            using MemoryStream ms = new();
 
             // Receive initial message
-            WebSocketReceiveResult receiveResult = await webSocket.ReceiveAsync(
-                new ArraySegment<byte>(buffer), CancellationToken.None);
+            WebSocketReceiveResult receiveResult = await ReadMessage(webSocket, ms);
 
             while (!receiveResult.CloseStatus.HasValue)
             {
-                await staDispatcher.InvokeAsync(() => ExtractAndExecute(webSocket, receiveResult, buffer));
+                await staDispatcher.InvokeAsync(() => ExtractAndExecute(webSocket, receiveResult, ms.ToArray()));
+                ms.Position = 0;
 
                 try
                 {
-                    receiveResult = await webSocket.ReceiveAsync(
-                        new ArraySegment<byte>(buffer), CancellationToken.None);
+                    receiveResult = await ReadMessage(webSocket, ms);
                 }
                 catch (Exception ex)
                 {
@@ -213,12 +227,17 @@ namespace PlugNRockGuitarHost.Server
             GuitarToneSwitcher toneSwitcher = new(Options.ModelsPath);
 
             // Передаём всем клиентам новое состояние VST3-плагина тона:
-            // смена параметра в редакторе или закрытие редактора
+            // смена параметра в редакторе или закрытие редактора.
+            // Состояние - байтовый массив: передаём его явно в base64,
+            // чтобы формат был независим от поведения сериализатора
             toneSwitcher.VstStateChanged += async (sender, e) => {
                 foreach (WebSocket webSocket in connections)
                     await SendMessageAsync(webSocket, new CommandData {
                         Type = "vstState",
-                        Parameters = JsonSerializer.Serialize(new { name = e.Name, state = e.State })
+                        Parameters = JsonSerializer.Serialize(new {
+                            name = e.Name,
+                            state = Convert.ToBase64String(e.State ?? Array.Empty<byte>())
+                        })
                     });
             };
 
@@ -236,12 +255,8 @@ namespace PlugNRockGuitarHost.Server
                     return null;
                 }),
                 new GetVSTPluginsCommand(_ => toneSwitcher.GetAvailableVSTPlugins()),
-                new OpenVSTEditorCommand(_ => {
-                    toneSwitcher.OpenEditor();
-                    return null;
-                }),
-                new CloseVSTEditorCommand(_ => {
-                    toneSwitcher.CloseEditor();
+                new OpenVSTEditorCommand(parameters => {
+                    toneSwitcher.OpenEditor(parameters!.Name, (IntPtr)parameters.Window);
                     return null;
                 })
             );

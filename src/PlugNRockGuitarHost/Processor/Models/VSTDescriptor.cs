@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace PlugNRockGuitarHost.Processor.Models
 {
     /// <summary>
@@ -15,9 +17,11 @@ namespace PlugNRockGuitarHost.Processor.Models
 
         /// <summary>
         /// Состояние плагина (байтовый массив формата Vst3Plugin.SaveState).
-        /// Передаётся по JSON в кодировке base64. Если пусто - плагин загружается
-        /// с настройками по умолчанию.
+        /// Передаётся по JSON в кодировке base64 (также принимается массив
+        /// чисел 0-255 - см. <see cref="ByteArrayJsonConverter"/>). Если пусто -
+        /// плагин загружается с настройками по умолчанию.
         /// </summary>
+        [JsonConverter(typeof(ByteArrayJsonConverter))]
         public byte[] State { get; set; } = Array.Empty<byte>();
     }
 }

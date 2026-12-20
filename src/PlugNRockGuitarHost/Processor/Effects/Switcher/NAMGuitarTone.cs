@@ -48,7 +48,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         #region Основные функции
 
-        public NAMGuitarTone(NAMDescriptor desc, string modelsPath) : base(desc)
+        public NAMGuitarTone(string name, NAMDescriptor desc, string modelsPath) : base(name, desc)
         {
             NamModel model = NamModel.Load(Path.Join(modelsPath, desc.Model));
             processor = model.CreateProcessor();

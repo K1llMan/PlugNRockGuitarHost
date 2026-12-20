@@ -1,48 +1,83 @@
-namespace PlugNRockGuitarHost.Processor.Effects
+﻿namespace PlugNRockGuitarHost.Processor.Effects
 {
     /// <summary>
-    /// Выделенный STA-поток с сервисным окном и циклом сообщений (message pump)
-    /// для хостинга VST3-плагинов.
+    /// Общий выделенный STA-поток с единым циклом сообщений (message pump)
+    /// для всех экземпляров VST3-плагинов.
     /// </summary>
     /// <remarks>
-    /// Окно (HWND) и цикл сообщений создаются <em>до</em> загрузки любого плагина.
-    /// Это критично: некоторые плагины (например, с проверкой лицензии) требуют
-    /// наличия оконного контекста и цикла сообщений на потоке инициализации —
-    /// без них загрузка плагина зависает намертво.
+    /// Большинство VST3-плагинов (особенно на движке JUCE) привязывают свой
+    /// внутренний UI-менеджер (MessageManager) к первому потоку инициализации.
+    /// Общий STA-поток исключает конфликты потоков при загрузке и открытии
+    /// редакторов нескольких плагинов. Для маршалинга используется скрытый
+    /// <see cref="Control"/> с принудительно созданным HWND без вызова Show(),
+    /// поэтому окно не появляется в панели задач и Alt+Tab, но получает все
+    /// системные сообщения и таймеры.
     /// </remarks>
     public sealed class VSTHostThread : IDisposable
     {
+        #region Singleton / Подсчёт ссылок
+
+        private static readonly object SyncRoot = new();
+        private static VSTHostThread? sharedInstance;
+        private static int refCount;
+
+        /// <summary>
+        /// Возвращает общий экземпляр <see cref="VSTHostThread"/>, запуская поток
+        /// при первом обращении, и увеличивает счётчик активных потребителей.
+        /// </summary>
+        public static VSTHostThread Acquire()
+        {
+            lock (SyncRoot)
+            {
+                if (sharedInstance == null || sharedInstance.disposed)
+                {
+                    sharedInstance = new VSTHostThread();
+                    sharedInstance.Start();
+                    refCount = 0;
+                }
+
+                refCount++;
+                return sharedInstance;
+            }
+        }
+
+        /// <summary>
+        /// Освобождает ссылку потребителя. Когда активных плагинов не остаётся,
+        /// поток корректно завершается.
+        /// </summary>
+        public void Release()
+        {
+            bool shouldDispose = false;
+
+            lock (SyncRoot)
+            {
+                if (refCount > 0)
+                    refCount--;
+
+                if (refCount == 0 && ReferenceEquals(sharedInstance, this))
+                {
+                    sharedInstance = null;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+                Dispose();
+        }
+
+        #endregion Singleton / Подсчёт ссылок
+
         #region Поля
 
-        // Координаты "за экраном" для скрытия сервисного окна от пользователя
-        private const int OffscreenPosition = -32000;
-
         private Thread? thread;
-        private Form? hostForm;
+        private Control? invoker;
         private readonly ManualResetEventSlim ready = new(false);
-        private volatile IntPtr hostHandle = IntPtr.Zero;
         private volatile bool disposed;
 
         #endregion Поля
 
-        #region Свойства
-
-        /// <summary>Дескриптор сервисного окна. Доступен после <see cref="Start"/>.</summary>
-        public IntPtr HostHandle => hostHandle;
-
-        /// <summary>
-        /// Форма сервисного окна. Доступен только из потока VST
-        /// (внутри <see cref="Post"/>/<see cref="Invoke"/>).
-        /// </summary>
-        public Form? HostForm => hostForm;
-
-        #endregion Свойства
-
         #region Основные функции
 
-        /// <summary>
-        /// Запускает поток и ожидает (до 5 секунд) готовности сервисного окна.
-        /// </summary>
         public void Start()
         {
             if (thread != null)
@@ -51,12 +86,11 @@ namespace PlugNRockGuitarHost.Processor.Effects
             thread = new Thread(Run)
             {
                 IsBackground = true,
-                Name = "VSTHostThread"
+                Name = "VSTHostThread_Shared"
             };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
 
-            // Не блокируем вызывающий поток навсегда, если окно не создалось
             ready.Wait(TimeSpan.FromSeconds(5));
         }
 
@@ -66,94 +100,66 @@ namespace PlugNRockGuitarHost.Processor.Effects
             {
                 Application.EnableVisualStyles();
 
-                hostForm = new Form
-                {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new Point(OffscreenPosition, OffscreenPosition),
-                    Size = new Size(64, 64),
-                    FormBorderStyle = FormBorderStyle.Sizable
-                };
-
-                // Сервисное окно нельзя закрывать пользователем крестиком:
-                // закрытие главной формы завершает Application.Run и убивает
-                // цикл сообщений вместе с потоком VST, после чего редактор
-                // уже никогда не откроется (Post молча пропускает вызовы).
-                // Вместо закрытия скрываем окно - см. OnHostFormClosing.
-                hostForm.FormClosing += OnHostFormClosing;
-
-                // Форсируем создание HWND до запуска цикла сообщений,
-                // чтобы дескриптор окна существовал ещё до загрузки плагинов
-                hostHandle = hostForm.Handle;
+                // Обычный скрытый Control (не Form и не HWND_MESSAGE):
+                // - не создаёт окно верхнего уровня и не попадает в Alt+Tab / панель задач;
+                // - получает стандартные оконные сообщения и WM_TIMER, нужные JUCE/iLok.
+                invoker = new Control { Visible = false };
+                _ = invoker.Handle;
 
                 ready.Set();
 
-                // Цикл сообщений: обрабатывает окна и диалоги, создаваемые плагинами
-                Application.Run(hostForm);
+                Application.Run();
             }
             catch
             {
-                // Разблокируем Start(), даже если окно не удалось создать
                 ready.Set();
                 throw;
             }
-        }
-
-        // Отменяет закрытие сервисного окна пользователем (крестик) и скрывает его,
-        // чтобы цикл сообщений (Application.Run) продолжил работать и редактор
-        // можно было открыть снова. При Dispose закрываем форму штатно.
-        private void OnHostFormClosing(object? sender, FormClosingEventArgs e)
-        {
-            if (disposed)
-                return;
-
-            e.Cancel = true;
-            hostForm?.Hide();
+            finally
+            {
+                invoker?.Dispose();
+                invoker = null;
+            }
         }
 
         /// <summary>
-        /// Асинхронно выполняет действие в потоке VST через цикл сообщений.
-        /// Не блокирует вызывающий поток.
+        /// Асинхронно выполняет действие в общем потоке VST через цикл сообщений.
         /// </summary>
         public void Post(Action action)
         {
-            Form? form = hostForm;
-            if (disposed || form == null || form.IsDisposed)
-            {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[VSTHostThread] Post пропущен: disposed = {disposed}, form = {(form == null ? "null" : "disposed")}");
+            Control? target = invoker;
+            if (disposed || target == null || target.IsDisposed || !target.IsHandleCreated)
                 return;
-            }
 
             try
             {
-                form.BeginInvoke(action);
+                target.BeginInvoke(action);
             }
             catch
             {
-                // Форма уничтожается — игнорируем
+                // Поток завершается — игнорируем
             }
         }
 
         /// <summary>
-        /// Синхронно выполняет действие в потоке VST и ожидает завершения.
+        /// Синхронно выполняет действие в общем потоке VST и ожидает завершения.
         /// </summary>
         public void Invoke(Action action)
         {
-            Form? form = hostForm;
-            if (disposed || form == null || form.IsDisposed)
+            Control? target = invoker;
+            if (disposed || target == null || target.IsDisposed || !target.IsHandleCreated)
                 return;
 
             try
             {
-                if (form.InvokeRequired)
-                    form.Invoke(action);
+                if (target.InvokeRequired)
+                    target.Invoke(action);
                 else
                     action();
             }
             catch
             {
-                // Форма уничтожается — игнорируем
+                // Поток завершается — игнорируем
             }
         }
 
@@ -167,14 +173,12 @@ namespace PlugNRockGuitarHost.Processor.Effects
                 return;
             disposed = true;
 
-            Form? form = hostForm;
-            if (form != null && !form.IsDisposed && form.IsHandleCreated)
+            Control? target = invoker;
+            if (target != null && !target.IsDisposed && target.IsHandleCreated)
             {
                 try
                 {
-                    // Закрываем форму асинхронно, чтобы не блокировать завершение,
-                    // если поток VST завис
-                    form.BeginInvoke(new Action(() => form.Close()));
+                    target.BeginInvoke(new Action(Application.ExitThread));
                 }
                 catch
                 {

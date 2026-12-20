@@ -1,5 +1,4 @@
-﻿using NAudio.Vst3;
-
+﻿using System.Collections.Concurrent;
 using PlugNRockGuitarHost.Processor.Models;
 
 namespace PlugNRockGuitarHost.Processor.Effects.Switcher
@@ -35,7 +34,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         #region Сглаживание переключения
 
         private static int fadeMs = 15;
-        private static int fadeSamples = (int) (Consts.SampleRate * (fadeMs / 1000f));
+        private static int fadeSamples = (int)(Consts.SampleRate * (fadeMs / 1000f));
         private int fadePosition = 0;
 
         #endregion Сглаживание переключения
@@ -76,10 +75,10 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
         /// <summary>
         /// Создаёт тон нужного типа по описанию варианта эффекта.
         /// </summary>
-        private GuitarTone CreateTone(GuitarToneDescriptor desc) => desc switch
+        private GuitarTone CreateTone(string name, GuitarToneDescriptor desc) => desc switch
         {
-            NAMDescriptor nam => new NAMGuitarTone(nam, modelsPath),
-            VSTDescriptor vst => new VSTGuitarTone(vst),
+            NAMDescriptor nam => new NAMGuitarTone(name, nam, modelsPath),
+            VSTDescriptor vst => new VSTGuitarTone(name, vst),
             _ => throw new NotSupportedException($"Неизвестный тип эффекта: {desc.Type}")
         };
 
@@ -110,10 +109,7 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             {
                 if (fadePosition < fadeSamples)
                 {
-                    // Прогресс перехода от 0.0 (начало) до 1.0 (конец)
                     float t = (float)fadePosition / fadeSamples;
-
-                    // Вариант Б: Равномощный кроссфейд (без провала громкости в середине)
                     float angle = t * MathF.PI * 0.5f;
                     left[i] = curLeft[i] * MathF.Cos(angle) + nextLeft[i] * MathF.Sin(angle);
 
@@ -121,7 +117,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                 }
                 else
                 {
-                    // Кроссфейд завершён
                     left[i] = nextLeft[i];
                 }
             }
@@ -132,7 +127,6 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             {
                 fadePosition = 0;
 
-                // Могла прийти новая команда переключения - фиксируем актуальный эффект
                 GuitarTone? latest = Volatile.Read(ref nextEffect);
                 if (latest != null)
                 {
@@ -158,13 +152,11 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             if (next != null)
                 if (Volatile.Read(ref currentEffect) == null)
                 {
-                    // Первый тон запускается без перекрытия
                     Volatile.Write(ref currentEffect, next);
                     Volatile.Write(ref nextEffect, null);
                 }
                 else
                 {
-                    // Перекрытие при переключении эффектов
                     Crossfade(input, left, right);
                     return;
                 }
@@ -178,6 +170,11 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         public void Init(Dictionary<string, GuitarToneDescriptor> options)
         {
+            InitAsync(options).GetAwaiter().GetResult();
+        }
+
+        private async Task InitAsync(Dictionary<string, GuitarToneDescriptor> options, CancellationToken cancellationToken = default)
+        {
             // Убираем старые эффекты из аудиопотока
             Volatile.Write(ref currentEffect, null);
             Volatile.Write(ref nextEffect, null);
@@ -186,18 +183,64 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             Dictionary<string, GuitarTone> oldEffects = effects;
             effects = new();
 
-            if (oldEffects.Count > 0)
+            // Параллельно с загрузкой новых эффектов освобождаем старые
+            Task cleanupTask = Task.Run(() =>
             {
-                // Ждём завершения идущих аудиоподписок перед уничтожением
-                Thread.Sleep(SwapGraceMs);
+                if (oldEffects.Count > 0)
+                {
+                    Thread.Sleep(SwapGraceMs);
 
-                foreach (GuitarTone oldEffect in oldEffects.Values)
-                    oldEffect.Dispose();
-            }
+                    foreach (GuitarTone oldEffect in oldEffects.Values)
+                        oldEffect.Dispose();
+                }
+            }, cancellationToken);
 
-            effects = options
+            // Прогреваем кэш путей VST3 один раз перед фильтрацией
+            await Task.Run(VSTGuitarTone.WarmUpSync, cancellationToken);
+
+            List<KeyValuePair<string, GuitarToneDescriptor>> availableOptions = options
                 .Where(o => IsToneAvailable(o.Value))
-                .ToDictionary(o => o.Key, o => CreateTone(o.Value));
+                .ToList();
+
+            ConcurrentDictionary<string, GuitarTone> loadedEffects = new(StringComparer.Ordinal);
+
+            List<KeyValuePair<string, GuitarToneDescriptor>> namItems = availableOptions
+                .Where(o => o.Value is NAMDescriptor)
+                .ToList();
+
+            List<KeyValuePair<string, GuitarToneDescriptor>> vstItems = availableOptions
+                .Where(o => o.Value is VSTDescriptor)
+                .ToList();
+
+            // 1. NAM-тоны создаются параллельно на всех ядрах CPU
+            Task namTask = namItems.Count == 0
+                ? Task.CompletedTask
+                : Task.Run(() =>
+                {
+                    Parallel.ForEach(
+                        namItems,
+                        new ParallelOptions
+                        {
+                            MaxDegreeOfParallelism = Environment.ProcessorCount,
+                            CancellationToken = cancellationToken
+                        },
+                        item =>
+                        {
+                            loadedEffects[item.Key] = CreateTone(item.Key, item.Value);
+                        });
+                }, cancellationToken);
+
+            // 2. VST3-тоны создаются пакетом за один проход в общем STA-потоке
+            Task vstTask = vstItems.Count == 0
+                ? Task.CompletedTask
+                : VSTGuitarTone.CreateBatchAsync(
+                    vstItems.Select(x => (x.Key, (VSTDescriptor)x.Value)),
+                    loadedEffects,
+                    cancellationToken);
+
+            await Task.WhenAll(cleanupTask, namTask, vstTask);
+
+            effects = new Dictionary<string, GuitarTone>(loadedEffects);
 
             // Подписываемся на изменения состояния VST-тонов, чтобы пробросить их наружу
             foreach (KeyValuePair<string, GuitarTone> effect in effects)
@@ -216,38 +259,28 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             if (!effects.TryGetValue(name, out GuitarTone? tone))
                 return;
 
-            // Не запускаем переключение на тот же эффект
             if (ReferenceEquals(tone, Volatile.Read(ref currentEffect)))
                 return;
 
             Volatile.Write(ref nextEffect, tone);
         }
 
-        public void OpenEditor()
+        public void OpenEditor(string name, IntPtr window)
         {
-            if (currentEffect is VSTGuitarTone tone)
-                tone.OpenEditor();
-        }
+            if (!effects.TryGetValue(name, out GuitarTone? tone))
+                return;
 
-        public void CloseEditor()
-        {
-            if (currentEffect is VSTGuitarTone tone)
-                tone.CloseEditor();
+            if (tone is VSTGuitarTone vstTone)
+                vstTone.OpenEditor(window);
         }
 
         /// <summary>
-        /// Возвращает имена установленных VST3-плагинов, дедуплицированные по имени
-        /// и отсортированные по алфавиту. Модули плагинов не загружаются -
-        /// выполняется только перечисление файловых путей стандартных папок
-        /// установки (Vst3PluginScanner.DefaultSearchPaths).
+        /// Возвращает имена установленных VST3-плагинов из кэша,
+        /// отсортированные по алфавиту без повторного сканирования диска.
         /// </summary>
         public string[] GetAvailableVSTPlugins()
         {
-            return Vst3PluginScanner.EnumerateInstalled()
-                .Select(m => m.Name)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            return VSTGuitarTone.GetCachedPluginNames();
         }
 
         #endregion Основные функции

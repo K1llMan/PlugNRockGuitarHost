@@ -129,12 +129,12 @@
                 }
             },
             { "type": "setToneSwitcherEffect", "parameters": "Default" },
+            { "type": "setToneSwitcherEffect", "parameters": "Clean" },
             { "type": "setVolume", "parameters": 0.5 },
             { "type": "setVolumeBalance", "parameters": 0.5 },
             // VST3: список плагинов, загрузка, редактор (для активации лицензии)
             { "type": "getVSTPlugins", "parameters": null },
-            { "type": "openVSTEditor", "parameters": null },
-            { "type": "closeVSTEditor", "parameters": null },
+            { "type": "openVSTEditor", "parameters": { "Name": "Default", "Window": 0 } },
         ];
 
         const commandRow = document.getElementById("commands");
