@@ -1,9 +1,10 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <title>WebSocket Тест</title>
-    <script src="./js/msgpack.min.js"></script>
+    <title>SignalR Тест</title>
+    <script src="./js/signalr.min.js"></script>
+    <script src="./js/signalr-protocol-msgpack.min.js"></script>
     <style>
         html, body {
             margin: 0;
@@ -65,26 +66,33 @@
             border: 1px solid #eee;
             padding: 10px;
             align-items: stretch; /* Кнопки внутри будут растягиваться на всю ширину блока */
+            overflow-y: auto;
         }
 
-        #log_old {
-            border: 1px solid #ccc;
-            height: 250px;
-            overflow-y: auto;
-            padding: 10px;
-            margin-bottom: 10px;
-            background: #f9f9f9;
+        /* Блок одной команды: кнопка + необязательное поле ввода аргумента */
+        .cmd {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .cmd input,
+        .cmd textarea {
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        /* Статус соединения и показания тюнера */
+        .status {
+            align-self: center;
+            color: #666;
+            white-space: nowrap;
         }
 
         .row {
             display: flex;
             gap: 8px;
             margin-bottom: 10px;
-        }
-
-        textarea_old {
-            flex: 1;
-            padding: 6px;
         }
 
         button {
@@ -94,153 +102,226 @@
     </style>
 </head>
 <body>
-<h2>WebSocket Клиент</h2>
+<h2>SignalR Клиент</h2>
     <div class="workArea">
-        <!-- Левая половина: кнопки управления, ввод и лог -->
+        <!-- Левая половина: кнопки управления, ручной вызов метода и лог -->
         <div class="left-panel">
             <div class="row">
                 <button id="btnConnect" onclick="connect()">Подключиться</button>
                 <button id="btnDisconnect" onclick="disconnect()" disabled>Отключиться</button>
-                <button id="btnSend" onclick="sendManualMsg()" disabled>Отправить</button>
+                <span id="status" class="status">Нет соединения</span>
+                <span id="tunerInfo" class="status"></span>
             </div>
             <div class="row">
-                <textarea rows="15" cols="30" id="msgInput" disabled></textarea>
+                <input type="text" id="methodName" placeholder="Метод, напр. SetPitch" disabled>
+                <button id="btnSend" onclick="sendManualMsg()" disabled>Вызвать</button>
+            </div>
+            <div class="row">
+                <textarea rows="4" id="msgInput" placeholder="Аргументы - JSON-массив, напр. [-2]" disabled></textarea>
             </div>
             <div id="log"></div>
         </div>
 
         <!-- Правая половина: контейнер для динамических кнопок команд -->
-        <div id="commands" class="row">
+        <div id="commands">
             <!-- Кнопки будут добавляться сюда через JS -->
         </div>
     </div>
 
     <script>
-        let commands = [
-            { "type": "drivers", "parameters": null },
-            { "type": "initProcessor", "parameters": "Focusrite USB ASIO" },
-            { "type": "startProcessor", "parameters": null },
-            { "type": "stopProcessor", "parameters": null },
-            { "type": "setPitch", "parameters": -2 },
-            { "type": "initToneSwitcher", "parameters": {
-                    "Dist": { "Type": "NAM", "Model": "BOG UU II Gain BAL CAB.nam" },
-                    "Clean": { "Type": "NAM", "Model": "TL LUSH CLEAN.nam", "OutputGain": 1.5 },
-                    "Default": { "Type": "VST3", "Name": "Archetype Petrucci X" },
-                }
-            },
-            { "type": "setToneSwitcherEffect", "parameters": "Default" },
-            { "type": "setToneSwitcherEffect", "parameters": "Clean" },
-            { "type": "setVolume", "parameters": 0.5 },
-            { "type": "setVolumeBalance", "parameters": 0.5 },
-            // VST3: список плагинов, загрузка, редактор (для активации лицензии)
-            { "type": "getVSTPlugins", "parameters": null },
-            { "type": "openVSTEditor", "parameters": { "Name": "Default", "Window": 0 } },
+        // ===== Команды для правой панели =====
+        // method - имя метода хаба GuitarHostHub (регистр важен),
+        // input - необязательное поле ввода аргумента (text | number | json),
+        // args - аргументы, если поля ввода нет.
+        const defaultTones = {
+            "Dist": { "Type": "NAM", "Model": "BOG UU II Gain BAL CAB.nam" },
+            "Clean": { "Type": "NAM", "Model": "TL LUSH CLEAN.nam", "OutputGain": 1.5 },
+            "Default": { "Type": "VST3", "Name": "Archetype Petrucci X" },
+        };
+
+        const commands = [
+            { method: "GetDrivers" },
+            { method: "InitProcessor", input: { type: "text", value: "Focusrite USB ASIO" } },
+            { method: "StartProcessor" },
+            { method: "StopProcessor" },
+            { method: "EnableTuner", args: [true], label: "EnableTuner (вкл.)" },
+            { method: "EnableTuner", args: [false], label: "EnableTuner (выкл.)" },
+            { method: "SetPitch", input: { type: "number", value: -2 } },
+            { method: "SetVolume", input: { type: "number", value: 0.5, step: 0.1 } },
+            { method: "SetVolumeBalance", input: { type: "number", value: 0.5, step: 0.1 } },
+            { method: "InitToneSwitcher", input: { type: "json", value: defaultTones } },
+            { method: "SetToneSwitcherEffect", input: { type: "text", value: "Default" } },
+            // VST3: список плагинов, редактор (для активации лицензии)
+            { method: "GetVSTPlugins" },
+            { method: "OpenVSTEditor", input: { type: "json", value: { Name: "Default", Window: 0 } } },
         ];
 
         const commandRow = document.getElementById("commands");
 
         commands.forEach(c => {
-            const button = document.createElement('button');
-            button.textContent = c.type;
-            button.addEventListener('click', () => {
-                sendMsg(c);
-            });
-            commandRow.append(button);
-        })
+            const block = document.createElement("div");
+            block.className = "cmd";
 
-        let ws;
+            const button = document.createElement("button");
+            button.textContent = c.label ?? c.method;
+            button.addEventListener("click", () => invokeCommand(c));
+            block.append(button);
+
+            if (c.input) {
+                let field;
+                if (c.input.type === "json") {
+                    field = document.createElement("textarea");
+                    field.rows = 8;
+                    field.value = JSON.stringify(c.input.value, null, 4);
+                } else {
+                    field = document.createElement("input");
+                    field.type = c.input.type;
+                    field.value = c.input.value;
+                    if (c.input.step) field.step = c.input.step;
+                }
+                c.field = field;
+                block.append(field);
+            }
+
+            commandRow.append(block);
+        });
+
+        // ===== Соединение с SignalR =====
+        // Хаб подключён по пути /ws (MapHub<GuitarHostHub>("/ws")).
+        // Сервер регистрирует бинарный протокол MessagePack
+        // (AddSignalR(...).AddMessagePackProtocol()), поэтому клиент
+        // переключается на MessagePackHubProtocol вместо JSON по умолчанию.
+        const connection = new signalR.HubConnectionBuilder()
+            .withUrl("/ws")
+            .withHubProtocol(new signalR.protocols.msgpack.MessagePackHubProtocol()) // Включаем бинарный MessagePack
+            .withAutomaticReconnect()
+            .build();
+
         const logDiv = document.getElementById("log");
+        const methodName = document.getElementById("methodName");
         const msgInput = document.getElementById("msgInput");
-
-        msgInput.value = JSON.stringify(commands[1]);
 
         function log(text) {
             logDiv.innerHTML += `<div>${new Date().toLocaleTimeString()} — ${text}</div>`;
             logDiv.scrollTop = logDiv.scrollHeight;
         }
 
-        // Обработчики входящих сообщений сервера по типу (type).
-        // Сообщения без обработчика логируются целиком.
-        const messageHandlers = {
-            // Новое состояние VST3-плагина тона: смена параметра в редакторе
-            // или закрытие редактора. parameters: {"name": "<имя тона>", "state": "<base64>"}
-            vstState: (msg) => {
-                const params = JSON.parse(msg.parameters);
-                const sizeBytes = params.state ? atob(params.state).length : 0;
-                log(`Сервер: состояние VST "${params.name}" обновлено (${sizeBytes} байт)`);
-            },
-        };
-
-        function handleMessage(decoded) {
-            const handler = messageHandlers[decoded.type];
-            if (handler)
-                handler(decoded);
-            else
-                log(`Сервер: ${JSON.stringify(decoded)}`);
+        function setStatus(text) {
+            document.getElementById("status").textContent = text;
         }
+
+        // ===== Обработчики входящих сообщений сервера =====
+        // Частота ноты тюнера обновляет отдельное поле, чтобы не заспамить лог.
+        connection.on("tuner", (frequency) => {
+            document.getElementById("tunerInfo").textContent =
+                frequency ? `Тюнер: ${Number(frequency).toFixed(1)} Гц` : "";
+        });
+
+        connection.on("notes", (notes) => {
+            log(`Сервер: ноты — ${JSON.stringify(notes)}`);
+        });
+
+        // Новое состояние VST3-плагина тона: смена параметра в редакторе
+        // или закрытие редактора. params: { name: "<имя тона>", state: "<base64>" }
+        connection.on("vstState", (params) => {
+            const sizeBytes = params.state ? atob(params.state).length : 0;
+            log(`Сервер: состояние VST "${params.name}" обновлено (${sizeBytes} байт)`);
+        });
+
+        connection.onreconnecting(() => {
+            setStatus("Переподключение...");
+            log("<b>Переподключение...</b>");
+        });
+
+        connection.onreconnected(() => {
+            setStatus("Подключено");
+            log("<b>Переподключено к серверу</b>");
+        });
+
+        connection.onclose(() => {
+            setStatus("Нет соединения");
+            setConnected(false);
+            log("<b>Соединение закрыто</b>");
+        });
 
         function setConnected(connected) {
             document.getElementById("btnConnect").disabled = connected;
             document.getElementById("btnDisconnect").disabled = !connected;
             document.getElementById("btnSend").disabled = !connected;
+            methodName.disabled = !connected;
             msgInput.disabled = !connected;
         }
 
-        function connect() {
-            // Автоматически подставляем текущий хост и порт сервера
-            const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-            ws = new WebSocket(`${protocol}//${location.host}/ws`);
-            ws.binaryType = "arraybuffer";
-
-            ws.onopen = () => {
+        async function connect() {
+            try {
+                setStatus("Подключение...");
+                await connection.start();
+                setStatus("Подключено");
                 log("<b>Подключено к серверу</b>");
                 setConnected(true);
-            };
-
-            ws.onmessage = (event) => {
-                let decoded = MessagePack.decode(event.data);
-                handleMessage(decoded);
-            };
-
-            ws.onclose = () => {
-                log("<b>Соединение закрыто</b>");
-                setConnected(false);
-            };
-
-            ws.onerror = () => log("<span style='color:red'>Ошибка соединения</span>");
+            } catch (err) {
+                setStatus("Нет соединения");
+                log(`<span style="color:red">Ошибка подключения: ${err.message ?? err}</span>`);
+            }
         }
 
         function disconnect() {
-            if (ws)
-                ws.close();
+            connection.stop();
         }
 
-        function sendManualMsg() {
-            console.log(msgInput.value);
-            if (ws && msgInput.value) {
-                let data = JSON.parse(msgInput.value);
-                data.parameters = JSON.stringify(data.parameters);
+        // ===== Вызов методов хаба =====
+        async function invoke(method, args) {
+            log(`Вы: ${method}(${JSON.stringify(args)})`);
+            const result = await connection.invoke(method, ...args);
+            if (result !== undefined && result !== null)
+                log(`Сервер: ${JSON.stringify(result)}`);
+        }
 
-                ws.send(MessagePack.encode(data));
-                log(`Вы: ${msgInput.value}`);
-                //msgInput.value = "";
+        function getCommandArgs(c) {
+            if (!c.input) return c.args ?? [];
+            const value = c.field.value;
+            switch (c.input.type) {
+                case "number": return [Number(value)];
+                case "json": return [JSON.parse(value)];
+                default: return [value];
             }
         }
 
-        function sendMsg(command) {
-            if (ws && command) {
-                let data = { ...command };
-                data.parameters = JSON.stringify(data.parameters);
-
-                ws.send(MessagePack.encode(data));
-                log(`Вы: ${JSON.stringify(command)}`);
+        async function invokeCommand(c) {
+            try {
+                await invoke(c.method, getCommandArgs(c));
+            } catch (err) {
+                log(`<span style="color:red">Ошибка ${c.method}: ${err.message ?? err}</span>`);
             }
         }
 
-        msgInput.addEventListener("keypress", (e) => {
-            if (e.key === "Enter") sendMsg();
+        // Ручной вызов произвольного метода: имя + аргументы (JSON-массив).
+        async function sendManualMsg() {
+            const method = methodName.value.trim();
+            if (!method) return;
+
+            let args = [];
+            const raw = msgInput.value.trim();
+            if (raw) {
+                try {
+                    args = JSON.parse(raw);
+                } catch {
+                    log(`<span style="color:red">Аргументы должны быть корректным JSON</span>`);
+                    return;
+                }
+                if (!Array.isArray(args)) args = [args];
+            }
+
+            try {
+                await invoke(method, args);
+            } catch (err) {
+                log(`<span style="color:red">Ошибка ${method}: ${err.message ?? err}</span>`);
+            }
+        }
+
+        methodName.addEventListener("keypress", (e) => {
+            if (e.key === "Enter") sendManualMsg();
         });
-
     </script>
 </body>
 </html>

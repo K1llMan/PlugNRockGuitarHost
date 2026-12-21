@@ -1,5 +1,8 @@
-﻿namespace PlugNRockGuitarHost.Processor.Models
+﻿using MessagePack;
+
+namespace PlugNRockGuitarHost.Processor.Models
 {
+    [MessagePackObject(keyAsPropertyName: true)]
     public class NAMDescriptor : GuitarToneDescriptor
     {
         public NAMDescriptor()

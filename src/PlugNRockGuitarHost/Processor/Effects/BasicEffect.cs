@@ -1,10 +1,12 @@
 ﻿namespace PlugNRockGuitarHost.Processor.Effects
 {
-    public class BasicEffect : IProcessorEffect
+    public abstract class BasicEffect : IProcessorEffect
     {
         #region Свойства
 
         public bool Enabled { get; private set; } = true;
+
+        public virtual string Name => string.Empty;
 
         #endregion Свойства
 

@@ -4,6 +4,7 @@
     {
         #region Свойства
 
+        public override string Name => "VolumeControl";
         public float Volume { get; set; } = 1.0f;
         public float Balance { get; set; } = 0.0f;
 

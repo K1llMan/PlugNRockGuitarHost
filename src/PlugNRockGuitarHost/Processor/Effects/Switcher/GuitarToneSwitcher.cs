@@ -49,6 +49,12 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
 
         #endregion Поля
 
+        #region Свойства
+
+        public override string Name => "ToneSwitcher";
+
+        #endregion Свойства
+
         #region События
 
         /// <summary>
@@ -265,13 +271,13 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             Volatile.Write(ref nextEffect, tone);
         }
 
-        public void OpenEditor(string name, IntPtr window)
+        public void OpenEditor(OpenVSTEditorParams parameters)
         {
-            if (!effects.TryGetValue(name, out GuitarTone? tone))
+            if (!effects.TryGetValue(parameters.Name, out GuitarTone? tone))
                 return;
 
             if (tone is VSTGuitarTone vstTone)
-                vstTone.OpenEditor(window);
+                vstTone.OpenEditor((IntPtr)parameters.Window);
         }
 
         /// <summary>

@@ -1,6 +1,11 @@
-﻿using NAudio.Wave;
+﻿using Microsoft.AspNetCore.SignalR;
+
+using NAudio.Wave;
 
 using PlugNRockGuitarHost.Processor.Effects;
+using PlugNRockGuitarHost.Processor.Effects.NoteDetector;
+using PlugNRockGuitarHost.Processor.Effects.Switcher;
+using PlugNRockGuitarHost.Server;
 
 namespace PlugNRockGuitarHost.Processor
 {
@@ -9,12 +14,21 @@ namespace PlugNRockGuitarHost.Processor
         #region Поля
 
         private List<IProcessorEffect> effects = new();
+        private readonly IHubContext<GuitarHostHub> hubContext;
 
         #endregion Поля
 
         #region Свойства
 
         protected AsioDevice? Device {  get; set; }
+
+        public IProcessorEffect? this[string name] => effects.FirstOrDefault(f => f.Name == name);
+
+        public INoteDetector? NoteDetector => (INoteDetector?)this["NoteDetector"];
+        public Tuner? Tuner => (Tuner?)this["Tuner"];
+        public PitchShifter? PitchShifter => (PitchShifter?)this["PitchShifter"];
+        public GuitarToneSwitcher? ToneSwitcher => (GuitarToneSwitcher?)this["ToneSwitcher"];
+        public VolumeControl? Volume => (VolumeControl?)this["VolumeControl"];
 
         #endregion Свойства
 
@@ -41,6 +55,11 @@ namespace PlugNRockGuitarHost.Processor
         #endregion Вспомогательные функции
 
         #region Основные функции
+
+        public GuitarProcessor(IHubContext<GuitarHostHub> context)
+        {
+            hubContext = context;
+        }
 
         public string[] GetDrivers()
         {

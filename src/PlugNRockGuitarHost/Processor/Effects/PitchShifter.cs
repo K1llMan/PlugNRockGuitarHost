@@ -11,6 +11,12 @@ namespace PlugNRockGuitarHost.Processor.Effects
 
         #endregion Поля
 
+        #region Свойства
+
+        public override string Name => "PitchShifter";
+
+        #endregion Свойства
+
         #region Основные функции
 
         public PitchShifter()

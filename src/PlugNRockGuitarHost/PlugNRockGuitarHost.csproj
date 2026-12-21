@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <PackageReference Include="MessagePack" Version="3.1.12" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Protocols.MessagePack" Version="11.0.1" />
     <PackageReference Include="NAudio" Version="3.3.0" />
     <PackageReference Include="NAudio.Asio" Version="3.3.0" />
     <PackageReference Include="NAudio.Nam" Version="3.4.0-preview.1" />

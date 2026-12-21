@@ -23,6 +23,12 @@
 
         #endregion Поля
 
+        #region Свойства
+
+        public override string Name => "Tuner";
+
+        #endregion Свойства
+
         #region События
 
         public event EventHandler<TuneChangedEventArgs>? TuneChanged;

@@ -1,10 +1,11 @@
-using System.Text.Json.Serialization;
+using MessagePack;
 
 namespace PlugNRockGuitarHost.Processor.Models
 {
     /// <summary>
     /// Описание гитарного тона на основе VST3-плагина.
     /// </summary>
+    [MessagePackObject(keyAsPropertyName: true)]
     public class VSTDescriptor : GuitarToneDescriptor
     {
         public VSTDescriptor()
@@ -21,7 +22,6 @@ namespace PlugNRockGuitarHost.Processor.Models
         /// чисел 0-255 - см. <see cref="ByteArrayJsonConverter"/>). Если пусто -
         /// плагин загружается с настройками по умолчанию.
         /// </summary>
-        [JsonConverter(typeof(ByteArrayJsonConverter))]
         public byte[] State { get; set; } = Array.Empty<byte>();
     }
 }

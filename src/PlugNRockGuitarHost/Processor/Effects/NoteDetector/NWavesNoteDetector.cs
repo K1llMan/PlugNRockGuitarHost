@@ -19,6 +19,12 @@ namespace PlugNRockGuitarHost.Processor.Effects.NoteDetector
 
         #endregion Поля
 
+        #region Свойства
+
+        public override string Name => "NoteDetector";
+
+        #endregion Свойства
+
         #region Вспомогательные функции
 
         #region Одна нота

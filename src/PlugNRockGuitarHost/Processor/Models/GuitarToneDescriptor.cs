@@ -1,8 +1,9 @@
-using System.Text.Json.Serialization;
+using MessagePack;
 
 namespace PlugNRockGuitarHost.Processor.Models
 {
-    [JsonConverter(typeof(GuitarToneDescriptorJsonConverter))]
+    [MessagePackObject(keyAsPropertyName: true)]
+    [MessagePackFormatter(typeof(GuitarToneDescriptorMessagePackFormatter))]
     public class GuitarToneDescriptor
     {
         public GuitarToneType Type { get; set; }
