@@ -1,6 +1,5 @@
 ﻿using MessagePack;
-using MessagePack.Formatters;
-using MessagePack.Resolvers;
+using MessagePack.SignalR;
 
 using Microsoft.AspNetCore.SignalR;
 
@@ -8,7 +7,6 @@ using PlugNRockGuitarHost.Processor;
 using PlugNRockGuitarHost.Processor.Effects;
 using PlugNRockGuitarHost.Processor.Effects.NoteDetector;
 using PlugNRockGuitarHost.Processor.Effects.Switcher;
-using PlugNRockGuitarHost.Processor.Models;
 
 namespace PlugNRockGuitarHost.Server
 {
@@ -99,24 +97,10 @@ namespace PlugNRockGuitarHost.Server
                     // Фильтр с потоком STA
                     options.AddFilter<StaThreadHubFilter>();
                 })
-                .AddMessagePackProtocol(options =>
-                {
-                    IFormatterResolver resolver = CompositeResolver.Create(
-                        new IMessagePackFormatter[]
-                        {
-                            new EnumAsStringFormatter<GuitarToneType>(), // Добавьте сюда ваши enum
-                            new GuitarToneDescriptorMessagePackFormatter()
-                        },
-                        new IFormatterResolver[]
-                        {
-                            StandardResolver.Instance,
-                            ContractlessStandardResolver.Instance
-                        }
-                    );
-
-                    options.SerializerOptions = MessagePackSerializerOptions.Standard
-                        .WithResolver(resolver);
-                });
+                .AddMessagePackProtocol(new MessagePackSerializerOptions(MessagePackFormatterFactory.Combine(
+                    new GenericEnumAsStringFormatterFactory(ignoreCase: true),
+                    MessagePackFormatterFactory.Default.WithContractless()
+                )));
 
             builder.Services.AddCors(options => {
                 options.AddPolicy("AllowAll", policy => {
@@ -161,7 +145,9 @@ namespace PlugNRockGuitarHost.Server
 
         public void Run()
         {
+            RealtimeAudioBoost.Enable();
             server.Run(Options.Host);
+            RealtimeAudioBoost.Disable();
         }
 
         #endregion Основные функции

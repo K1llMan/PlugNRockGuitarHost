@@ -1,50 +1,69 @@
 using MessagePack;
-using MessagePack.Formatters;
-using MessagePack.Resolvers;
 
 namespace PlugNRockGuitarHost.Processor.Models
 {
-    public class GuitarToneDescriptorMessagePackFormatter : IMessagePackFormatter<GuitarToneDescriptor?>
+    public sealed partial class GuitarToneDescriptorMessagePackFormatter<TWriteBuffer, TReadBuffer>
+        : IMessagePackFormatter<TWriteBuffer, TReadBuffer, GuitarToneDescriptor?>
     {
         private const string TypePropertyName = "Type";
 
-        // Используем DynamicObjectResolver, чтобы обойти унаследованный атрибут [MessagePackFormatter]
-        // с базового класса GuitarToneDescriptor и избежать InvalidCastException
-        private static readonly IFormatterResolver SubtypeResolver = DynamicObjectResolver.Instance;
+        // Отдельные опции для подтипов (без кастомного форматера базового класса)
+        private static readonly MessagePackSerializerOptions SubtypeOptions =
+            new(MessagePackFormatterFactory.Default);
 
-        public void Serialize(ref MessagePackWriter writer, GuitarToneDescriptor? value, MessagePackSerializerOptions options)
+        private IMessagePackFormatter<TWriteBuffer, TReadBuffer, NAMDescriptor> namFormatter = null!;
+        private IMessagePackFormatter<TWriteBuffer, TReadBuffer, VSTDescriptor> vstFormatter = null!;
+
+        public void Initialize(MessagePackFormatterResolver resolver)
         {
-            if (value == null)
+            // Берём форматеры из чистого резолвера, чтобы избежать рекурсии через базовый класс
+            MessagePackFormatterResolver subtypeResolver = SubtypeOptions.Resolver;
+            namFormatter = subtypeResolver.GetFormatter<TWriteBuffer, TReadBuffer, NAMDescriptor>();
+            vstFormatter = subtypeResolver.GetFormatter<TWriteBuffer, TReadBuffer, VSTDescriptor>();
+        }
+
+        public void Serialize(ref TWriteBuffer buffer, ref SerializeState state, GuitarToneDescriptor? value)
+        {
+            if (value is null)
             {
-                writer.WriteNil();
+                buffer.WriteNil();
                 return;
             }
 
+            state.Enter();
             switch (value)
             {
                 case NAMDescriptor nam:
-                    SubtypeResolver.GetFormatterWithVerify<NAMDescriptor>().Serialize(ref writer, nam, options);
+                    namFormatter.Serialize(ref buffer, ref state, nam);
                     break;
                 case VSTDescriptor vst:
-                    SubtypeResolver.GetFormatterWithVerify<VSTDescriptor>().Serialize(ref writer, vst, options);
+                    vstFormatter.Serialize(ref buffer, ref state, vst);
                     break;
                 default:
-                    throw new MessagePackSerializationException($"Неподдерживаемый тип для сериализации: {value.GetType().Name}");
+                    state.Exit();
+                    throw new MessagePackSerializationException(
+                        $"Неподдерживаемый тип для сериализации: {value.GetType().Name}");
             }
+            state.Exit();
         }
 
-        public GuitarToneDescriptor? Deserialize(ref MessagePackReader reader, MessagePackSerializerOptions options)
+        public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref GuitarToneDescriptor? value)
         {
-            if (reader.TryReadNil())
+            if (buffer.TryReadNil())
             {
-                return null;
+                value = null;
+                return;
             }
 
-            MessagePackReader lookupReader = reader;
+            // Вычитываем весь текущий объект (Map) как сырой байтовый срез,
+            // чтобы проинспектировать поле Type без копирования ref-структуры TReadBuffer
+            ReadOnlySpan<byte> rawObject = buffer.ReadRaw();
 
+            MessagePackReader lookupReader = new MessagePackReader(rawObject);
             if (lookupReader.NextMessagePackType != MessagePackType.Map)
             {
-                throw new MessagePackSerializationException($"Ожидался объект (Map), получен {lookupReader.NextMessagePackType}.");
+                throw new MessagePackSerializationException(
+                    $"Ожидался объект (Map), получен {lookupReader.NextMessagePackType}.");
             }
 
             int mapCount = lookupReader.ReadMapHeader();
@@ -63,16 +82,19 @@ namespace PlugNRockGuitarHost.Processor.Models
                 lookupReader.Skip();
             }
 
-            if (resolvedType == null)
+            if (resolvedType is null)
             {
-                throw new MessagePackSerializationException($"В объекте отсутствует или некорректно задано поле \"{TypePropertyName}\".");
+                throw new MessagePackSerializationException(
+                    $"В объекте отсутствует или некорректно задано поле \"{TypePropertyName}\".");
             }
 
-            return resolvedType.Value switch
+            // Десериализуем из уже полученного rawObject с помощью чистых опций подтипа
+            value = resolvedType.Value switch
             {
-                GuitarToneType.NAM => SubtypeResolver.GetFormatterWithVerify<NAMDescriptor>().Deserialize(ref reader, options),
-                GuitarToneType.VST3 => SubtypeResolver.GetFormatterWithVerify<VSTDescriptor>().Deserialize(ref reader, options),
-                _ => throw new MessagePackSerializationException($"Неподдерживаемый тип эффекта: {resolvedType.Value}.")
+                GuitarToneType.NAM => MessagePackSerializer.Deserialize<NAMDescriptor>(rawObject, SubtypeOptions),
+                GuitarToneType.VST3 => MessagePackSerializer.Deserialize<VSTDescriptor>(rawObject, SubtypeOptions),
+                _ => throw new MessagePackSerializationException(
+                    $"Неподдерживаемый тип эффекта: {resolvedType.Value}.")
             };
         }
 
@@ -83,7 +105,7 @@ namespace PlugNRockGuitarHost.Processor.Models
                 case MessagePackType.String:
                     {
                         string? strVal = reader.ReadString();
-                        if (Enum.TryParse<GuitarToneType>(strVal, ignoreCase: true, out var parsedFromString) &&
+                        if (Enum.TryParse(strVal, ignoreCase: true, out GuitarToneType parsedFromString) &&
                             Enum.IsDefined(typeof(GuitarToneType), parsedFromString))
                         {
                             return parsedFromString;
@@ -100,7 +122,8 @@ namespace PlugNRockGuitarHost.Processor.Models
                         throw new MessagePackSerializationException($"Неизвестное числовое значение типа: {intVal}.");
                     }
                 default:
-                    throw new MessagePackSerializationException($"Некорректный формат поля \"{TypePropertyName}\": {reader.NextMessagePackType}.");
+                    throw new MessagePackSerializationException(
+                        $"Некорректный формат поля \"{TypePropertyName}\": {reader.NextMessagePackType}.");
             }
         }
     }

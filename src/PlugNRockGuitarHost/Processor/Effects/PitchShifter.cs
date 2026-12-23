@@ -9,6 +9,9 @@ namespace PlugNRockGuitarHost.Processor.Effects
         private readonly RubberBandStretcherMono stretcher;
         private int pitchSemitones = 0;
 
+        private const RubberBandStretcher.Options EngineFiner = (RubberBandStretcher.Options)0x20000000;
+
+
         #endregion Поля
 
         #region Свойства
@@ -22,10 +25,12 @@ namespace PlugNRockGuitarHost.Processor.Effects
         public PitchShifter()
         {
             // Настройка для работы в реальном времени
-            RubberBandStretcher.Options options = 
+            RubberBandStretcher.Options options =
                 RubberBandStretcher.Options.ProcessRealTime |
-                RubberBandStretcher.Options.PitchHighConsistency |
-                RubberBandStretcher.Options.PitchHighQuality;
+                EngineFiner |
+                RubberBandStretcher.Options.PitchHighQuality |
+                RubberBandStretcher.Options.TransientsCrisp |
+                RubberBandStretcher.Options.WindowShort;
 
             stretcher = new RubberBandStretcherMono(
                 Consts.SampleRate,
@@ -37,6 +42,9 @@ namespace PlugNRockGuitarHost.Processor.Effects
 
         public override void Process(ReadOnlySpan<float> input, in Span<float> left, in Span<float> right)
         {
+            if (pitchSemitones == 0)
+                return;
+
             stretcher.Process(left, (uint)input.Length, false);
 
             int available = stretcher.Available();
