@@ -336,6 +336,30 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
             }
         }
 
+        /// <summary>
+        /// Загружает новое состояние плагина в существующий экземпляр без пересоздания.
+        /// Вызывается, когда в дескрипторе изменилось только состояние.
+        /// </summary>
+        public void UpdateState(byte[] state)
+        {
+            vstHost.Invoke(() =>
+            {
+                Vst3Plugin? activePlugin = Volatile.Read(ref plugin);
+                if (activePlugin == null)
+                    return;
+
+                try
+                {
+                    activePlugin.LoadState(state);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[VSTGuitarTone] Не удалось загрузить состояние плагина '{Name}': {ex.Message}");
+                }
+            });
+        }
+
         // Выполняется в общем потоке VST
         private static CachedModuleEntry GetOrLoadModuleEntry(string path)
         {
@@ -429,6 +453,26 @@ namespace PlugNRockGuitarHost.Processor.Effects.Switcher
                 input.CopyTo(left);
                 input.CopyTo(right);
             }
+        }
+
+        /// <inheritdoc/>
+        public override bool TryUpdate(GuitarToneDescriptor newDescriptor)
+        {
+            if (newDescriptor is not VSTDescriptor newVst || Descriptor is not VSTDescriptor oldVst)
+                return false;
+
+            // Смена имени плагина требует полной пересоздания тона
+            if (!string.Equals(newVst.Name, oldVst.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            // Изменилось только состояние - применяем его к существующему плагину
+            if (!newVst.State.AsSpan().SequenceEqual(oldVst.State.AsSpan()))
+            {
+                UpdateState(newVst.State);
+                Descriptor = newDescriptor;
+            }
+
+            return true;
         }
 
         #region Редактор

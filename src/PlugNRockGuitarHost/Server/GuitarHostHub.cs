@@ -77,6 +77,31 @@ namespace PlugNRockGuitarHost.Server
                 processor.ToneSwitcher?.OpenEditor(parameters);
         }
 
+        public void ChangeTone(string name, GuitarToneDescriptor? descriptor)
+        {
+            if (string.IsNullOrEmpty(name) || descriptor == null)
+                return;
+
+            processor.ToneSwitcher?.Change(name, descriptor);
+        }
+
+        public void RenameTone(string oldName, string newName)
+        {
+            if (string.IsNullOrEmpty(oldName) || string.IsNullOrEmpty(newName))
+                return;
+
+            processor.ToneSwitcher?.Rename(oldName, newName);
+        }
+
+        public void DeleteTone(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return;
+
+            processor.ToneSwitcher?.Delete(name);
+        }
+
+
         public void SetVolume(float? volume)
         {
             if (volume != null)

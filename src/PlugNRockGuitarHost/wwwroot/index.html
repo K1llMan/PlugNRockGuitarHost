@@ -132,7 +132,8 @@
         // ===== Команды для правой панели =====
         // method - имя метода хаба GuitarHostHub (регистр важен),
         // input - необязательное поле ввода аргумента (text | number | json),
-        // args - аргументы, если поля ввода нет.
+        // inputs - массив полей для методов с несколькими аргументами,
+        // args - аргументы, если полей ввода нет.
         const defaultTones = {
             "Dist": { "Type": "NAM", "Model": "BOG UU II Gain BAL CAB.nam" },
             "Clean": { "Type": "NAM", "Model": "TL LUSH CLEAN.nam", "OutputGain": 1.5 },
@@ -154,6 +155,18 @@
             // VST3: список плагинов, редактор (для активации лицензии)
             { method: "GetVSTPlugins" },
             { method: "OpenVSTEditor", input: { type: "json", value: { Name: "Default", Window: 0 } } },
+            // Управление тонами: смена, переименование, удаление.
+            // Дескриптор ChangeTone требует поле "Type" ("NAM" | "VST3");
+            // VSTDescriptor.State (byte[]) через JS MessagePack-клиент base64-строкой не передать.
+            { method: "ChangeTone", inputs: [
+                { type: "text", value: "Dist", placeholder: "Имя тона" },
+                { type: "json", value: { Type: "NAM", Model: "TL LUSH CLEAN.nam", OutputGain: 1.0 } },
+            ] },
+            { method: "RenameTone", inputs: [
+                { type: "text", value: "Dist", placeholder: "Текущее имя" },
+                { type: "text", value: "", placeholder: "Новое имя" },
+            ] },
+            { method: "DeleteTone", input: { type: "text", value: "Dist", placeholder: "Имя тона" } },
         ];
 
         const commandRow = document.getElementById("commands");
@@ -167,21 +180,24 @@
             button.addEventListener("click", () => invokeCommand(c));
             block.append(button);
 
-            if (c.input) {
+            // Поддержка одного поля ввода (input) и нескольких (inputs).
+            const specs = c.inputs ?? (c.input ? [c.input] : []);
+            c.fields = specs.map(spec => {
                 let field;
-                if (c.input.type === "json") {
+                if (spec.type === "json") {
                     field = document.createElement("textarea");
                     field.rows = 8;
-                    field.value = JSON.stringify(c.input.value, null, 4);
+                    field.value = JSON.stringify(spec.value, null, 4);
                 } else {
                     field = document.createElement("input");
-                    field.type = c.input.type;
-                    field.value = c.input.value;
-                    if (c.input.step) field.step = c.input.step;
+                    field.type = spec.type;
+                    field.value = spec.value;
+                    if (spec.step) field.step = spec.step;
+                    if (spec.placeholder) field.placeholder = spec.placeholder;
                 }
-                c.field = field;
                 block.append(field);
-            }
+                return { spec, el: field };
+            });
 
             commandRow.append(block);
         });
@@ -278,13 +294,15 @@
         }
 
         function getCommandArgs(c) {
-            if (!c.input) return c.args ?? [];
-            const value = c.field.value;
-            switch (c.input.type) {
-                case "number": return [Number(value)];
-                case "json": return [JSON.parse(value)];
-                default: return [value];
-            }
+            if (!c.fields) return c.args ?? [];
+            return c.fields.map(({ spec, el }) => {
+                const value = el.value;
+                switch (spec.type) {
+                    case "number": return Number(value);
+                    case "json": return JSON.parse(value);
+                    default: return value;
+                }
+            });
         }
 
         async function invokeCommand(c) {
